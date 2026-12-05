@@ -2,26 +2,21 @@ local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
-local SAVE_FILE = "skibi_macro_" .. tostring(game.PlaceId) .. ".json"
+local SAVE_FILE = "skibi_defense_loadout_" .. tostring(game.PlaceId) .. ".json"
 
--- Danh sách các bước đã ghi: { kind, delay, remoteName, remotePath, label, argsData }
-local steps = {}
+local presets = {}
 local isRecording = false
-local isReplaying = false
-local lastActionTime = os.clock()
+local isScriptFiring = false
+local busyGroupName = nil
 
 local IGNORED_KEYWORDS = {
 	"preview", "ghost", "hover", "look", "rotate", "tilt",
 	"head", "neck", "sync", "mouse", "cursor", "aim", "move"
 }
 
-local UPGRADE_KEYWORDS = {
-	"upgrade", "up", "level", "lvl", "rank", "evolve", "tier"
-}
-
-local function containsKeyword(name, list)
-	local lower = string.lower(tostring(name))
-	for _, kw in ipairs(list) do
+local function isIgnoredRemote(remoteName)
+	local lower = string.lower(remoteName)
+	for _, kw in ipairs(IGNORED_KEYWORDS) do
 		if string.find(lower, kw, 1, true) then
 			return true
 		end
@@ -51,14 +46,14 @@ end
 
 local function serializeArgs(args)
 	local out = {}
-	local textHint = nil
+	local detectedName = "Unit"
 
 	for i, v in ipairs(args) do
 		local t = typeof(v)
 		if t == "string" then
 			out[i] = { type = "string", val = v }
-			if not textHint and #v > 1 then
-				textHint = v
+			if #v > 2 and v ~= "Place" and v ~= "PlaceUnit" and v ~= "Spawn" and v ~= "Deploy" then
+				detectedName = v
 			end
 		elseif t == "number" then
 			out[i] = { type = "number", val = v }
@@ -73,7 +68,7 @@ local function serializeArgs(args)
 		end
 	end
 
-	return out, textHint
+	return out, detectedName
 end
 
 local function deserializeArgs(serialized)
@@ -92,12 +87,23 @@ local function deserializeArgs(serialized)
 	return out
 end
 
-local function saveMacro()
-	if not writefile then return end
-	pcall(writefile, SAVE_FILE, HttpService:JSONEncode(steps))
+local function isDuplicatePreset(unitName, x, z)
+	for _, item in ipairs(presets) do
+		if item.unitName == unitName and item.x and item.z then
+			if math.abs(item.x - x) < 3 and math.abs(item.z - z) < 3 then
+				return true
+			end
+		end
+	end
+	return false
 end
 
-local function loadMacro()
+local function savePresets()
+	if not writefile then return end
+	pcall(writefile, SAVE_FILE, HttpService:JSONEncode(presets))
+end
+
+local function loadPresets()
 	if not (isfile and readfile) then return end
 	local okExists, exists = pcall(isfile, SAVE_FILE)
 	if not okExists or not exists then return end
@@ -107,219 +113,216 @@ local function loadMacro()
 
 	local okJson, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
 	if okJson and type(decoded) == "table" then
-		steps = decoded
+		presets = decoded
 	end
 end
 
-loadMacro()
+loadPresets()
 
--- Nhận diện hành động Đặt hoặc Nâng cấp
-local function classifyAction(remoteName, args)
-	if containsKeyword(remoteName, IGNORED_KEYWORDS) then
-		return nil
-	end
+local function getGroupedUnits()
+	local groups = {}
+	local indexByName = {}
 
-	for _, v in ipairs(args) do
-		local t = typeof(v)
-		if t == "CFrame" or t == "Vector3" then
-			return "place"
+	for _, entry in ipairs(presets) do
+		local name = tostring(entry.unitName or "Unit")
+		local posIdx = indexByName[name]
+		if not posIdx then
+			table.insert(groups, { unitName = name, items = { entry } })
+			indexByName[name] = #groups
+		else
+			table.insert(groups[posIdx].items, entry)
 		end
-		if t == "string" and containsKeyword(v, UPGRADE_KEYWORDS) then
-			return "upgrade"
-		end
 	end
 
-	if containsKeyword(remoteName, UPGRADE_KEYWORDS) then
-		return "upgrade"
-	end
-
-	return nil
+	return groups
 end
 
--- Giao diện gọn nhẹ
+local function removeGroupByName(unitName)
+	local kept = {}
+	for _, entry in ipairs(presets) do
+		if tostring(entry.unitName or "Unit") ~= unitName then
+			table.insert(kept, entry)
+		end
+	end
+	presets = kept
+	savePresets()
+end
+
 local gui = Instance.new("ScreenGui")
-gui.Name = "SkibiAutoMacro"
+gui.Name = "SkibiDefenseLoadout"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 275, 0, 260)
-mainFrame.Position = UDim2.new(0, 14, 0.5, -130)
+mainFrame.Size = UDim2.new(0, 270, 0, 300)
+mainFrame.Position = UDim2.new(0, 14, 0.5, -150)
 mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
 mainFrame.Draggable = true
 mainFrame.Parent = gui
 
-local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -16, 0, 34)
-statusLabel.Position = UDim2.new(0, 8, 0, 6)
-statusLabel.BackgroundTransparency = 1
-statusLabel.TextColor3 = Color3.fromRGB(160, 220, 255)
-statusLabel.TextSize = 12
-statusLabel.Font = Enum.Font.GothamBold
-statusLabel.TextWrapped = true
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.Text = "Đã lưu: " .. #steps .. " bước (Đặt + Nâng cấp)"
-statusLabel.Parent = mainFrame
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 24)
+title.Position = UDim2.new(0, 8, 0, 6)
+title.BackgroundTransparency = 1
+title.TextColor3 = Color3.fromRGB(160, 215, 255)
+title.TextSize = 12
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "Nhóm Đơn Vị (" .. #presets .. " vị trí)"
+title.Parent = mainFrame
 
 local recBtn = Instance.new("TextButton")
-recBtn.Size = UDim2.new(0.5, -12, 0, 32)
-recBtn.Position = UDim2.new(0, 8, 0, 44)
-recBtn.BackgroundColor3 = Color3.fromRGB(50, 56, 70)
+recBtn.Size = UDim2.new(0.58, -10, 0, 28)
+recBtn.Position = UDim2.new(0, 8, 0, 34)
+recBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
 recBtn.TextColor3 = Color3.new(1, 1, 1)
 recBtn.TextSize = 12
 recBtn.Font = Enum.Font.GothamBold
-recBtn.Text = "Ghi trận: TẮT"
+recBtn.Text = "Ghi đơn vị: TẮT"
 recBtn.Parent = mainFrame
 
-local replayBtn = Instance.new("TextButton")
-replayBtn.Size = UDim2.new(0.5, -12, 0, 32)
-replayBtn.Position = UDim2.new(0.5, 4, 0, 44)
-replayBtn.BackgroundColor3 = Color3.fromRGB(42, 130, 92)
-replayBtn.TextColor3 = Color3.new(1, 1, 1)
-replayBtn.TextSize = 12
-replayBtn.Font = Enum.Font.GothamBold
-replayBtn.Text = "Treo chạy: TẮT"
-replayBtn.Parent = mainFrame
-
-local saveBtn = Instance.new("TextButton")
-saveBtn.Size = UDim2.new(0.5, -12, 0, 28)
-saveBtn.Position = UDim2.new(0, 8, 0, 82)
-saveBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 165)
-saveBtn.TextColor3 = Color3.new(1, 1, 1)
-saveBtn.TextSize = 12
-saveBtn.Font = Enum.Font.GothamBold
-saveBtn.Text = "Lưu file ngay"
-saveBtn.Parent = mainFrame
-
 local clearBtn = Instance.new("TextButton")
-clearBtn.Size = UDim2.new(0.5, -12, 0, 28)
-clearBtn.Position = UDim2.new(0.5, 4, 0, 82)
-clearBtn.BackgroundColor3 = Color3.fromRGB(155, 52, 52)
+clearBtn.Size = UDim2.new(0.42, -10, 0, 28)
+clearBtn.Position = UDim2.new(0.58, 2, 0, 34)
+clearBtn.BackgroundColor3 = Color3.fromRGB(150, 50, 50)
 clearBtn.TextColor3 = Color3.new(1, 1, 1)
 clearBtn.TextSize = 12
 clearBtn.Font = Enum.Font.GothamBold
-clearBtn.Text = "Xóa bản ghi"
+clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
-local logBox = Instance.new("ScrollingFrame")
-logBox.Size = UDim2.new(1, -16, 1, -124)
-logBox.Position = UDim2.new(0, 8, 0, 116)
-logBox.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
-logBox.BorderSizePixel = 0
-logBox.ScrollBarThickness = 4
-logBox.CanvasSize = UDim2.new(0, 0, 0, 0)
-logBox.Parent = mainFrame
+local listScroll = Instance.new("ScrollingFrame")
+listScroll.Size = UDim2.new(1, -16, 1, -76)
+listScroll.Position = UDim2.new(0, 8, 0, 68)
+listScroll.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+listScroll.BorderSizePixel = 0
+listScroll.ScrollBarThickness = 4
+listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+listScroll.Parent = mainFrame
 
-local logLayout = Instance.new("UIListLayout")
-logLayout.Padding = UDim.new(0, 4)
-logLayout.Parent = logBox
+local uiList = Instance.new("UIListLayout")
+uiList.Padding = UDim.new(0, 6)
+uiList.Parent = listScroll
 
-local function refreshLog()
-	for _, child in ipairs(logBox:GetChildren()) do
-		if child:IsA("TextLabel") then
-			child:Destroy()
-		end
-	end
-
-	statusLabel.Text = "Đã lưu: " .. #steps .. " bước (Đặt + Nâng cấp)"
-
-	for i, st in ipairs(steps) do
-		local lbl = Instance.new("TextLabel")
-		lbl.Size = UDim2.new(1, -6, 0, 22)
-		lbl.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
-		lbl.BorderSizePixel = 0
-		lbl.TextColor3 = st.kind == "place" and Color3.fromRGB(140, 240, 175) or Color3.fromRGB(255, 215, 120)
-		lbl.TextSize = 11
-		lbl.Font = Enum.Font.Gotham
-		lbl.TextXAlignment = Enum.TextXAlignment.Left
-		lbl.Text = string.format("  #%d [%s] %s (%.1fs)", i, string.upper(st.kind), st.label or st.remoteName, st.delay or 0.4)
-		lbl.Parent = logBox
-	end
-
-	logBox.CanvasSize = UDim2.new(0, 0, 0, #steps * 26)
+local function setRecordingState(state)
+	isRecording = state
+	recBtn.Text = isRecording and "Ghi đơn vị: BẬT" or "Ghi đơn vị: TẮT"
+	recBtn.BackgroundColor3 = isRecording and Color3.fromRGB(200, 120, 30) or Color3.fromRGB(50, 55, 68)
 end
 
-local function executeStep(st)
-	local remote = resolveInstancePath(st.remotePath)
+local function sendPresetRemote(entry)
+	local remote = resolveInstancePath(entry.remotePath)
 	if not remote then
 		for _, obj in ipairs(game:GetDescendants()) do
-			if obj.Name == st.remoteName and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
+			if obj.Name == entry.remoteName and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
 				remote = obj
 				break
 			end
 		end
 	end
-	if not remote then return end
+	if not remote then return false end
 
-	local args = deserializeArgs(st.argsData)
-	if remote:IsA("RemoteEvent") then
-		remote:FireServer(unpack(args))
-	elseif remote:IsA("RemoteFunction") then
-		task.spawn(function()
+	local args = deserializeArgs(entry.argsData)
+	isScriptFiring = true
+	local ok, err = pcall(function()
+		if remote:IsA("RemoteEvent") then
+			remote:FireServer(unpack(args))
+		elseif remote:IsA("RemoteFunction") then
 			remote:InvokeServer(unpack(args))
+		end
+	end)
+	task.defer(function()
+		isScriptFiring = false
+	end)
+	return ok
+end
+
+local function rebuildList()
+	for _, child in ipairs(listScroll:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+
+	local groups = getGroupedUnits()
+	title.Text = string.format("Nhóm Đơn Vị (%d loại | %d chỗ)", #groups, #presets)
+
+	for _, group in ipairs(groups) do
+		local count = #group.items
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 36)
+		row.BackgroundColor3 = Color3.fromRGB(42, 46, 58)
+		row.BorderSizePixel = 0
+		row.Parent = listScroll
+
+		local placeGroupBtn = Instance.new("TextButton")
+		placeGroupBtn.Size = UDim2.new(1, -34, 1, 0)
+		placeGroupBtn.BackgroundColor3 = Color3.fromRGB(46, 130, 95)
+		placeGroupBtn.TextColor3 = Color3.new(1, 1, 1)
+		placeGroupBtn.TextSize = 12
+		placeGroupBtn.Font = Enum.Font.GothamBold
+		placeGroupBtn.TextXAlignment = Enum.TextXAlignment.Left
+		placeGroupBtn.Text = string.format("  Đặt %s (x%d)", group.unitName, count)
+		placeGroupBtn.Parent = row
+
+		placeGroupBtn.MouseButton1Click:Connect(function()
+			if busyGroupName == group.unitName then
+				busyGroupName = nil
+				placeGroupBtn.Text = string.format("  Đặt %s (x%d)", group.unitName, count)
+				return
+			end
+
+			-- Không ép tắt Ghi nữa, bấm Đặt thoải mái dù đang bật Ghi
+			busyGroupName = group.unitName
+			task.spawn(function()
+				for i, entry in ipairs(group.items) do
+					if busyGroupName ~= group.unitName then break end
+					placeGroupBtn.Text = string.format("  Đặt %s (%d/%d)...", group.unitName, i, count)
+					title.Text = string.format("Đang đặt %s [%d/%d]", group.unitName, i, count)
+					sendPresetRemote(entry)
+					task.wait(0.35)
+				end
+				if busyGroupName == group.unitName then
+					busyGroupName = nil
+				end
+				title.Text = string.format("Xong nhóm %s (x%d)", group.unitName, count)
+				placeGroupBtn.Text = string.format("  Đặt %s (x%d)", group.unitName, count)
+			end)
+		end)
+
+		local delGroupBtn = Instance.new("TextButton")
+		delGroupBtn.Size = UDim2.new(0, 30, 1, 0)
+		delGroupBtn.Position = UDim2.new(1, -30, 0, 0)
+		delGroupBtn.BackgroundColor3 = Color3.fromRGB(160, 60, 60)
+		delGroupBtn.TextColor3 = Color3.new(1, 1, 1)
+		delGroupBtn.TextSize = 12
+		delGroupBtn.Font = Enum.Font.GothamBold
+		delGroupBtn.Text = "X"
+		delGroupBtn.Parent = row
+
+		delGroupBtn.MouseButton1Click:Connect(function()
+			if busyGroupName == group.unitName then
+				busyGroupName = nil
+			end
+			removeGroupByName(group.unitName)
+			rebuildList()
 		end)
 	end
+
+	listScroll.CanvasSize = UDim2.new(0, 0, 0, #groups * 42)
 end
 
 recBtn.MouseButton1Click:Connect(function()
-	isRecording = not isRecording
-	if isRecording then
-		isReplaying = false
-		replayBtn.Text = "Treo chạy: TẮT"
-		lastActionTime = os.clock()
-	else
-		saveMacro()
-	end
-	recBtn.Text = isRecording and "Ghi trận: BẬT" or "Ghi trận: TẮT"
-	recBtn.BackgroundColor3 = isRecording and Color3.fromRGB(205, 120, 30) or Color3.fromRGB(50, 56, 70)
-end)
-
-replayBtn.MouseButton1Click:Connect(function()
-	if isReplaying then
-		isReplaying = false
-		replayBtn.Text = "Treo chạy: TẮT"
-		return
-	end
-
-	if #steps == 0 then
-		statusLabel.Text = "Chưa có bản ghi nào để treo!"
-		return
-	end
-
-	isRecording = false
-	recBtn.Text = "Ghi trận: TẮT"
-	recBtn.BackgroundColor3 = Color3.fromRGB(50, 56, 70)
-
-	isReplaying = true
-	replayBtn.Text = "Treo chạy: BẬT"
-
-	task.spawn(function()
-		for i, st in ipairs(steps) do
-			if not isReplaying then break end
-			local waitTime = math.clamp(tonumber(st.delay) or 0.5, 0.25, 2.5)
-			statusLabel.Text = string.format("Đang chạy bước %d/%d (%s)...", i, #steps, st.kind)
-			executeStep(st)
-			task.wait(waitTime)
-		end
-		isReplaying = false
-		replayBtn.Text = "Treo chạy: TẮT"
-		statusLabel.Text = "Xong lượt treo (" .. #steps .. " bước)"
-	end)
-end)
-
-saveBtn.MouseButton1Click:Connect(function()
-	saveMacro()
-	statusLabel.Text = "Đã lưu " .. #steps .. " bước ra file!"
+	setRecordingState(not isRecording)
 end)
 
 clearBtn.MouseButton1Click:Connect(function()
-	isReplaying = false
-	replayBtn.Text = "Treo chạy: TẮT"
-	steps = {}
-	saveMacro()
-	refreshLog()
+	busyGroupName = nil
+	presets = {}
+	savePresets()
+	rebuildList()
 end)
 
 local oldNamecall
@@ -327,31 +330,39 @@ oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 	local method = getnamecallmethod()
 	local args = { ... }
 
-	if isRecording and not checkcaller() and (method == "FireServer" or method == "InvokeServer") then
-		local kind = classifyAction(self.Name, args)
-		if kind then
-			local now = os.clock()
-			local delta = math.clamp(now - lastActionTime, 0.25, 2.5)
-			lastActionTime = now
+	if isRecording and not isScriptFiring and not checkcaller() and (method == "FireServer" or method == "InvokeServer") then
+		if not isIgnoredRemote(self.Name) then
+			local posX, posZ = nil, nil
+			for _, v in ipairs(args) do
+				if typeof(v) == "CFrame" then
+					posX, posZ = math.floor(v.X), math.floor(v.Z)
+					break
+				elseif typeof(v) == "Vector3" then
+					posX, posZ = math.floor(v.X), math.floor(v.Z)
+					break
+				end
+			end
 
-			local serialized, hint = serializeArgs(args)
-			local labelText = hint and tostring(hint) or self.Name
-
-			table.insert(steps, {
-				kind = kind,
-				delay = delta,
-				remoteName = self.Name,
-				remotePath = getInstancePath(self),
-				label = labelText,
-				argsData = serialized
-			})
-
-			saveMacro()
-			task.defer(refreshLog)
+			if posX and posZ then
+				local serialized, unitName = serializeArgs(args)
+				if not isDuplicatePreset(unitName, posX, posZ) then
+					table.insert(presets, {
+						unitName = unitName,
+						remoteName = self.Name,
+						remotePath = getInstancePath(self),
+						x = posX,
+						z = posZ,
+						posLabel = string.format("%d, %d", posX, posZ),
+						argsData = serialized
+					})
+					savePresets()
+					task.defer(rebuildList)
+				end
+			end
 		end
 	end
 
 	return oldNamecall(self, ...)
 end))
 
-refreshLog()
+rebuildList()
