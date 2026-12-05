@@ -7,17 +7,27 @@ local SAVE_FILE = "skibi_defense_loadout_" .. tostring(game.PlaceId) .. ".json"
 local presets = {}
 local isRecording = false
 local isScriptFiring = false
-local busyGroupName = nil
+local autoUpgradeAll = false
+local autoSkipWave = false
+local upgradeInterval = 3
+
+local autoGroupLoops = {} -- [unitName] = { enabled = bool, interval = number }
+local capturedUpgradeRemote = nil
+local capturedUpgradeArgs = nil
 
 local IGNORED_KEYWORDS = {
 	"preview", "ghost", "hover", "look", "rotate", "tilt",
 	"head", "neck", "sync", "mouse", "cursor", "aim", "move"
 }
 
-local function isIgnoredRemote(remoteName)
-	local lower = string.lower(remoteName)
-	for _, kw in ipairs(IGNORED_KEYWORDS) do
-		if string.find(lower, kw, 1, true) then
+local UPGRADE_KEYWORDS = {
+	"upgrade", "nâng cấp", "up all", "nâng cấp tất cả"
+}
+
+local function containsAny(str, list)
+	local low = string.lower(tostring(str or ""))
+	for _, kw in ipairs(list) do
+		if string.find(low, string.lower(kw), 1, true) then
 			return true
 		end
 	end
@@ -47,7 +57,6 @@ end
 local function serializeArgs(args)
 	local out = {}
 	local detectedName = "Unit"
-
 	for i, v in ipairs(args) do
 		local t = typeof(v)
 		if t == "string" then
@@ -67,7 +76,6 @@ local function serializeArgs(args)
 			out[i] = { type = "nil", val = nil }
 		end
 	end
-
 	return out, detectedName
 end
 
@@ -107,10 +115,8 @@ local function loadPresets()
 	if not (isfile and readfile) then return end
 	local okExists, exists = pcall(isfile, SAVE_FILE)
 	if not okExists or not exists then return end
-
 	local okRead, raw = pcall(readfile, SAVE_FILE)
 	if not okRead or not raw or raw == "" then return end
-
 	local okJson, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
 	if okJson and type(decoded) == "table" then
 		presets = decoded
@@ -119,21 +125,89 @@ end
 
 loadPresets()
 
+-- Tìm nút UI của game (tốc độ, auto skip wave, nâng cấp tất cả)
+local function findGameButton(keywords)
+	local pg = player:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	for _, obj in ipairs(pg:GetDescendants()) do
+		if obj:IsA("GuiButton") and obj.Visible and obj.Name ~= "SkibiDefenseLoadout" and not obj:IsDescendantOf(pg:FindFirstChild("SkibiDefenseLoadout") or Instance.new("Folder")) then
+			local txt = obj:IsA("TextButton") and obj.Text or ""
+			if containsAny(obj.Name, keywords) or containsAny(txt, keywords) then
+				return obj
+			end
+			for _, child in ipairs(obj:GetDescendants()) do
+				if child:IsA("TextLabel") and containsAny(child.Text, keywords) then
+					return obj
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function clickGuiButton(btn)
+	if not btn or not btn:IsA("GuiButton") then return false end
+	local ok = pcall(function()
+		for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do
+			conn:Fire()
+		end
+	end)
+	if not ok then
+		pcall(function()
+			btn.Activated:Fire()
+		end)
+	end
+	return true
+end
+
+local function triggerUpgradeAll()
+	local btn = findGameButton({ "nâng cấp tất cả", "upgrade all", "upgradeall" })
+	if btn and clickGuiButton(btn) then
+		return true
+	end
+	if capturedUpgradeRemote then
+		isScriptFiring = true
+		pcall(function()
+			if capturedUpgradeRemote:IsA("RemoteEvent") then
+				capturedUpgradeRemote:FireServer(unpack(capturedUpgradeArgs or {}))
+			elseif capturedUpgradeRemote:IsA("RemoteFunction") then
+				task.spawn(function()
+					capturedUpgradeRemote:InvokeServer(unpack(capturedUpgradeArgs or {}))
+				end)
+			end
+		end)
+		task.defer(function() isScriptFiring = false end)
+		return true
+	end
+	return false
+end
+
+local function triggerSpeedToggle()
+	local btn = findGameButton({ "1x", "2x", ">>>", "tốc độ", "speed", "x1", "x2" })
+	return clickGuiButton(btn)
+end
+
+local function triggerSkipWave()
+	local btn = findGameButton({ "bỏ qua đợt sóng", "skip wave", "skipwave", "bỏ qua" })
+	return clickGuiButton(btn)
+end
+
 local function getGroupedUnits()
 	local groups = {}
 	local indexByName = {}
-
 	for _, entry in ipairs(presets) do
 		local name = tostring(entry.unitName or "Unit")
 		local posIdx = indexByName[name]
 		if not posIdx then
 			table.insert(groups, { unitName = name, items = { entry } })
 			indexByName[name] = #groups
+			if not autoGroupLoops[name] then
+				autoGroupLoops[name] = { enabled = false, interval = 5 }
+			end
 		else
 			table.insert(groups[posIdx].items, entry)
 		end
 	end
-
 	return groups
 end
 
@@ -145,71 +219,8 @@ local function removeGroupByName(unitName)
 		end
 	end
 	presets = kept
+	autoGroupLoops[unitName] = nil
 	savePresets()
-end
-
-local gui = Instance.new("ScreenGui")
-gui.Name = "SkibiDefenseLoadout"
-gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
-
-local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 270, 0, 300)
-mainFrame.Position = UDim2.new(0, 14, 0.5, -150)
-mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
-mainFrame.BorderSizePixel = 0
-mainFrame.Active = true
-mainFrame.Draggable = true
-mainFrame.Parent = gui
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -16, 0, 24)
-title.Position = UDim2.new(0, 8, 0, 6)
-title.BackgroundTransparency = 1
-title.TextColor3 = Color3.fromRGB(160, 215, 255)
-title.TextSize = 12
-title.Font = Enum.Font.GothamBold
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Text = "Nhóm Đơn Vị (" .. #presets .. " vị trí)"
-title.Parent = mainFrame
-
-local recBtn = Instance.new("TextButton")
-recBtn.Size = UDim2.new(0.58, -10, 0, 28)
-recBtn.Position = UDim2.new(0, 8, 0, 34)
-recBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
-recBtn.TextColor3 = Color3.new(1, 1, 1)
-recBtn.TextSize = 12
-recBtn.Font = Enum.Font.GothamBold
-recBtn.Text = "Ghi đơn vị: TẮT"
-recBtn.Parent = mainFrame
-
-local clearBtn = Instance.new("TextButton")
-clearBtn.Size = UDim2.new(0.42, -10, 0, 28)
-clearBtn.Position = UDim2.new(0.58, 2, 0, 34)
-clearBtn.BackgroundColor3 = Color3.fromRGB(150, 50, 50)
-clearBtn.TextColor3 = Color3.new(1, 1, 1)
-clearBtn.TextSize = 12
-clearBtn.Font = Enum.Font.GothamBold
-clearBtn.Text = "Xóa tất cả"
-clearBtn.Parent = mainFrame
-
-local listScroll = Instance.new("ScrollingFrame")
-listScroll.Size = UDim2.new(1, -16, 1, -76)
-listScroll.Position = UDim2.new(0, 8, 0, 68)
-listScroll.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
-listScroll.BorderSizePixel = 0
-listScroll.ScrollBarThickness = 4
-listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-listScroll.Parent = mainFrame
-
-local uiList = Instance.new("UIListLayout")
-uiList.Padding = UDim.new(0, 6)
-uiList.Parent = listScroll
-
-local function setRecordingState(state)
-	isRecording = state
-	recBtn.Text = isRecording and "Ghi đơn vị: BẬT" or "Ghi đơn vị: TẮT"
-	recBtn.BackgroundColor3 = isRecording and Color3.fromRGB(200, 120, 30) or Color3.fromRGB(50, 55, 68)
 end
 
 local function sendPresetRemote(entry)
@@ -226,17 +237,145 @@ local function sendPresetRemote(entry)
 
 	local args = deserializeArgs(entry.argsData)
 	isScriptFiring = true
-	local ok, err = pcall(function()
+	local ok = pcall(function()
 		if remote:IsA("RemoteEvent") then
 			remote:FireServer(unpack(args))
 		elseif remote:IsA("RemoteFunction") then
-			remote:InvokeServer(unpack(args))
+			task.spawn(function()
+				remote:InvokeServer(unpack(args))
+			end)
 		end
 	end)
-	task.defer(function()
-		isScriptFiring = false
-	end)
+	task.defer(function() isScriptFiring = false end)
 	return ok
+end
+
+-- Giao diện chính
+local gui = Instance.new("ScreenGui")
+gui.Name = "SkibiDefenseLoadout"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 310, 0, 380)
+mainFrame.Position = UDim2.new(0, 12, 0.5, -190)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = gui
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 22)
+title.Position = UDim2.new(0, 8, 0, 6)
+title.BackgroundTransparency = 1
+title.TextColor3 = Color3.fromRGB(160, 220, 255)
+title.TextSize = 12
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "Skibi Auto + Nhóm"
+title.Parent = mainFrame
+
+-- Hàng 1: Ghi & Xóa tất cả
+local recBtn = Instance.new("TextButton")
+recBtn.Size = UDim2.new(0.58, -10, 0, 28)
+recBtn.Position = UDim2.new(0, 8, 0, 32)
+recBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
+recBtn.TextColor3 = Color3.new(1, 1, 1)
+recBtn.TextSize = 12
+recBtn.Font = Enum.Font.GothamBold
+recBtn.Text = "Ghi đơn vị: TẮT"
+recBtn.Parent = mainFrame
+
+local clearBtn = Instance.new("TextButton")
+clearBtn.Size = UDim2.new(0.42, -10, 0, 28)
+clearBtn.Position = UDim2.new(0.58, 2, 0, 32)
+clearBtn.BackgroundColor3 = Color3.fromRGB(155, 50, 50)
+clearBtn.TextColor3 = Color3.new(1, 1, 1)
+clearBtn.TextSize = 12
+clearBtn.Font = Enum.Font.GothamBold
+clearBtn.Text = "Xóa tất cả"
+clearBtn.Parent = mainFrame
+
+-- Hàng 2: 3 nút nhanh theo màu khoanh (Đỏ Speed | Xanh Skip Wave | Vàng Up All)
+local speedBtn = Instance.new("TextButton")
+speedBtn.Size = UDim2.new(0.32, -8, 0, 28)
+speedBtn.Position = UDim2.new(0, 8, 0, 66)
+speedBtn.BackgroundColor3 = Color3.fromRGB(185, 45, 55)
+speedBtn.TextColor3 = Color3.new(1, 1, 1)
+speedBtn.TextSize = 11
+speedBtn.Font = Enum.Font.GothamBold
+speedBtn.Text = "Tốc độ x1/x2"
+speedBtn.Parent = mainFrame
+
+local skipBtn = Instance.new("TextButton")
+skipBtn.Size = UDim2.new(0.34, -6, 0, 28)
+skipBtn.Position = UDim2.new(0.33, 0, 0, 66)
+skipBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 75)
+skipBtn.TextColor3 = Color3.new(1, 1, 1)
+skipBtn.TextSize = 11
+skipBtn.Font = Enum.Font.GothamBold
+skipBtn.Text = "Auto Skip: TẮT"
+skipBtn.Parent = mainFrame
+
+local upAllNowBtn = Instance.new("TextButton")
+upAllNowBtn.Size = UDim2.new(0.34, -8, 0, 28)
+upAllNowBtn.Position = UDim2.new(0.66, 2, 0, 66)
+upAllNowBtn.BackgroundColor3 = Color3.fromRGB(205, 160, 25)
+upAllNowBtn.TextColor3 = Color3.fromRGB(20, 20, 20)
+upAllNowBtn.TextSize = 11
+upAllNowBtn.Font = Enum.Font.GothamBold
+upAllNowBtn.Text = "Up Tất Cả"
+upAllNowBtn.Parent = mainFrame
+
+-- Hàng 3: Auto nâng cấp tất cả theo số giây tùy chỉnh
+local autoUpSecBox = Instance.new("TextBox")
+autoUpSecBox.Size = UDim2.new(0.26, -8, 0, 28)
+autoUpSecBox.Position = UDim2.new(0, 8, 0, 100)
+autoUpSecBox.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+autoUpSecBox.TextColor3 = Color3.new(1, 1, 1)
+autoUpSecBox.TextSize = 12
+autoUpSecBox.Font = Enum.Font.GothamBold
+autoUpSecBox.Text = tostring(upgradeInterval)
+autoUpSecBox.PlaceholderText = "Giây"
+autoUpSecBox.Parent = mainFrame
+
+local autoUpToggleBtn = Instance.new("TextButton")
+autoUpToggleBtn.Size = UDim2.new(0.74, -10, 0, 28)
+autoUpToggleBtn.Position = UDim2.new(0.26, 2, 0, 100)
+autoUpToggleBtn.BackgroundColor3 = Color3.fromRGB(165, 125, 20)
+autoUpToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+autoUpToggleBtn.TextSize = 12
+autoUpToggleBtn.Font = Enum.Font.GothamBold
+autoUpToggleBtn.Text = "Auto Nâng Cấp Tất Cả: TẮT"
+autoUpToggleBtn.Parent = mainFrame
+
+-- Danh sách nhóm đơn vị (mỗi nhóm có ô nhập giây + nút Auto + nút Đặt + nút Xóa)
+local listScroll = Instance.new("ScrollingFrame")
+listScroll.Size = UDim2.new(1, -16, 1, -142)
+listScroll.Position = UDim2.new(0, 8, 0, 134)
+listScroll.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
+listScroll.BorderSizePixel = 0
+listScroll.ScrollBarThickness = 4
+listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+listScroll.Parent = mainFrame
+
+local uiList = Instance.new("UIListLayout")
+uiList.Padding = UDim.new(0, 6)
+uiList.Parent = listScroll
+
+local function runGroupOnce(group, btnTextTarget)
+	local count = #group.items
+	for i, entry in ipairs(group.items) do
+		if btnTextTarget then
+			btnTextTarget.Text = string.format("Đặt %s (%d/%d)", group.unitName, i, count)
+		end
+		sendPresetRemote(entry)
+		task.wait(0.3)
+	end
+	if btnTextTarget then
+		btnTextTarget.Text = string.format("Đặt %s (x%d)", group.unitName, count)
+	end
 end
 
 local function rebuildList()
@@ -247,91 +386,202 @@ local function rebuildList()
 	end
 
 	local groups = getGroupedUnits()
-	title.Text = string.format("Nhóm Đơn Vị (%d loại | %d chỗ)", #groups, #presets)
+	title.Text = string.format("Skibi Auto (%d nhóm | %d vị trí)", #groups, #presets)
 
 	for _, group in ipairs(groups) do
+		local gName = group.unitName
 		local count = #group.items
+		local cfg = autoGroupLoops[gName]
+
 		local row = Instance.new("Frame")
-		row.Size = UDim2.new(1, -6, 0, 36)
-		row.BackgroundColor3 = Color3.fromRGB(42, 46, 58)
+		row.Size = UDim2.new(1, -6, 0, 38)
+		row.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
 		row.BorderSizePixel = 0
 		row.Parent = listScroll
 
-		local placeGroupBtn = Instance.new("TextButton")
-		placeGroupBtn.Size = UDim2.new(1, -34, 1, 0)
-		placeGroupBtn.BackgroundColor3 = Color3.fromRGB(46, 130, 95)
-		placeGroupBtn.TextColor3 = Color3.new(1, 1, 1)
-		placeGroupBtn.TextSize = 12
-		placeGroupBtn.Font = Enum.Font.GothamBold
-		placeGroupBtn.TextXAlignment = Enum.TextXAlignment.Left
-		placeGroupBtn.Text = string.format("  Đặt %s (x%d)", group.unitName, count)
-		placeGroupBtn.Parent = row
+		local placeBtn = Instance.new("TextButton")
+		placeBtn.Size = UDim2.new(0.46, 0, 1, 0)
+		placeBtn.Position = UDim2.new(0, 0, 0, 0)
+		placeBtn.BackgroundColor3 = Color3.fromRGB(46, 130, 95)
+		placeBtn.TextColor3 = Color3.new(1, 1, 1)
+		placeBtn.TextSize = 11
+		placeBtn.Font = Enum.Font.GothamBold
+		placeBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		placeBtn.Text = string.format("Đặt %s (x%d)", gName, count)
+		placeBtn.Parent = row
 
-		placeGroupBtn.MouseButton1Click:Connect(function()
-			if busyGroupName == group.unitName then
-				busyGroupName = nil
-				placeGroupBtn.Text = string.format("  Đặt %s (x%d)", group.unitName, count)
-				return
-			end
+		local secBox = Instance.new("TextBox")
+		secBox.Size = UDim2.new(0.16, -2, 1, 0)
+		secBox.Position = UDim2.new(0.46, 2, 0, 0)
+		secBox.BackgroundColor3 = Color3.fromRGB(25, 28, 36)
+		secBox.TextColor3 = Color3.new(1, 1, 1)
+		secBox.TextSize = 11
+		secBox.Font = Enum.Font.GothamBold
+		secBox.Text = tostring(cfg.interval or 5)
+		secBox.Parent = row
 
-			-- Không ép tắt Ghi nữa, bấm Đặt thoải mái dù đang bật Ghi
-			busyGroupName = group.unitName
+		local autoGroupBtn = Instance.new("TextButton")
+		autoGroupBtn.Size = UDim2.new(0.24, -2, 1, 0)
+		autoGroupBtn.Position = UDim2.new(0.62, 2, 0, 0)
+		autoGroupBtn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
+		autoGroupBtn.TextColor3 = Color3.new(1, 1, 1)
+		autoGroupBtn.TextSize = 11
+		autoGroupBtn.Font = Enum.Font.GothamBold
+		autoGroupBtn.Text = cfg.enabled and "Auto: ON" or "Auto: OFF"
+		autoGroupBtn.Parent = row
+
+		local delBtn = Instance.new("TextButton")
+		delBtn.Size = UDim2.new(0.14, -2, 1, 0)
+		delBtn.Position = UDim2.new(0.86, 2, 0, 0)
+		delBtn.BackgroundColor3 = Color3.fromRGB(160, 58, 58)
+		delBtn.TextColor3 = Color3.new(1, 1, 1)
+		delBtn.TextSize = 12
+		delBtn.Font = Enum.Font.GothamBold
+		delBtn.Text = "X"
+		delBtn.Parent = row
+
+		placeBtn.MouseButton1Click:Connect(function()
 			task.spawn(function()
-				for i, entry in ipairs(group.items) do
-					if busyGroupName ~= group.unitName then break end
-					placeGroupBtn.Text = string.format("  Đặt %s (%d/%d)...", group.unitName, i, count)
-					title.Text = string.format("Đang đặt %s [%d/%d]", group.unitName, i, count)
-					sendPresetRemote(entry)
-					task.wait(0.35)
-				end
-				if busyGroupName == group.unitName then
-					busyGroupName = nil
-				end
-				title.Text = string.format("Xong nhóm %s (x%d)", group.unitName, count)
-				placeGroupBtn.Text = string.format("  Đặt %s (x%d)", group.unitName, count)
+				runGroupOnce(group, placeBtn)
 			end)
 		end)
 
-		local delGroupBtn = Instance.new("TextButton")
-		delGroupBtn.Size = UDim2.new(0, 30, 1, 0)
-		delGroupBtn.Position = UDim2.new(1, -30, 0, 0)
-		delGroupBtn.BackgroundColor3 = Color3.fromRGB(160, 60, 60)
-		delGroupBtn.TextColor3 = Color3.new(1, 1, 1)
-		delGroupBtn.TextSize = 12
-		delGroupBtn.Font = Enum.Font.GothamBold
-		delGroupBtn.Text = "X"
-		delGroupBtn.Parent = row
-
-		delGroupBtn.MouseButton1Click:Connect(function()
-			if busyGroupName == group.unitName then
-				busyGroupName = nil
+		secBox.FocusLost:Connect(function()
+			local num = tonumber(secBox.Text)
+			if num and num >= 0.5 then
+				cfg.interval = num
+			else
+				secBox.Text = tostring(cfg.interval or 5)
 			end
-			removeGroupByName(group.unitName)
+		end)
+
+		autoGroupBtn.MouseButton1Click:Connect(function()
+			local num = tonumber(secBox.Text)
+			if num and num >= 0.5 then
+				cfg.interval = num
+			end
+			cfg.enabled = not cfg.enabled
+			autoGroupBtn.Text = cfg.enabled and "Auto: ON" or "Auto: OFF"
+			autoGroupBtn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
+		end)
+
+		delBtn.MouseButton1Click:Connect(function()
+			removeGroupByName(gName)
 			rebuildList()
 		end)
 	end
 
-	listScroll.CanvasSize = UDim2.new(0, 0, 0, #groups * 42)
+	listScroll.CanvasSize = UDim2.new(0, 0, 0, #groups * 44)
 end
 
 recBtn.MouseButton1Click:Connect(function()
-	setRecordingState(not isRecording)
+	isRecording = not isRecording
+	recBtn.Text = isRecording and "Ghi đơn vị: BẬT" or "Ghi đơn vị: TẮT"
+	recBtn.BackgroundColor3 = isRecording and Color3.fromRGB(205, 120, 30) or Color3.fromRGB(50, 55, 68)
 end)
 
 clearBtn.MouseButton1Click:Connect(function()
-	busyGroupName = nil
 	presets = {}
+	autoGroupLoops = {}
 	savePresets()
 	rebuildList()
 end)
 
+speedBtn.MouseButton1Click:Connect(function()
+	triggerSpeedToggle()
+end)
+
+skipBtn.MouseButton1Click:Connect(function()
+	autoSkipWave = not autoSkipWave
+	skipBtn.Text = autoSkipWave and "Auto Skip: BẬT" or "Auto Skip: TẮT"
+	skipBtn.BackgroundColor3 = autoSkipWave and Color3.fromRGB(35, 175, 85) or Color3.fromRGB(45, 145, 75)
+	if autoSkipWave then
+		triggerSkipWave()
+	end
+end)
+
+upAllNowBtn.MouseButton1Click:Connect(function()
+	triggerUpgradeAll()
+end)
+
+autoUpSecBox.FocusLost:Connect(function()
+	local num = tonumber(autoUpSecBox.Text)
+	if num and num >= 0.5 then
+		upgradeInterval = num
+	else
+		autoUpSecBox.Text = tostring(upgradeInterval)
+	end
+end)
+
+autoUpToggleBtn.MouseButton1Click:Connect(function()
+	local num = tonumber(autoUpSecBox.Text)
+	if num and num >= 0.5 then
+		upgradeInterval = num
+	end
+	autoUpgradeAll = not autoUpgradeAll
+	autoUpToggleBtn.Text = autoUpgradeAll and ("Auto Nâng Cấp Tất Cả: BẬT (" .. upgradeInterval .. "s)") or "Auto Nâng Cấp Tất Cả: TẮT"
+	autoUpToggleBtn.BackgroundColor3 = autoUpgradeAll and Color3.fromRGB(45, 155, 95) or Color3.fromRGB(165, 125, 20)
+end)
+
+-- Vòng lặp Auto nâng cấp tất cả theo chu kỳ giây
+task.spawn(function()
+	while true do
+		local waitSec = math.max(0.5, tonumber(upgradeInterval) or 3)
+		task.wait(waitSec)
+		if autoUpgradeAll then
+			triggerUpgradeAll()
+		end
+	end
+end)
+
+-- Vòng lặp Auto Skip Wave
+task.spawn(function()
+	while true do
+		task.wait(1.5)
+		if autoSkipWave then
+			triggerSkipWave()
+		end
+	end
+end)
+
+-- Vòng lặp Auto đặt theo từng nhóm với thời gian tùy chỉnh riêng
+task.spawn(function()
+	local timers = {}
+	while true do
+		task.wait(0.25)
+		for unitName, cfg in pairs(autoGroupLoops) do
+			if cfg and cfg.enabled then
+				timers[unitName] = (timers[unitName] or 0) + 0.25
+				local targetSec = math.max(0.5, tonumber(cfg.interval) or 5)
+				if timers[unitName] >= targetSec then
+					timers[unitName] = 0
+					for _, group in ipairs(getGroupedUnits()) do
+						if group.unitName == unitName then
+							runGroupOnce(group, nil)
+							break
+						end
+					end
+				end
+			else
+				timers[unitName] = 0
+			end
+		end
+	end
+end)
+
+-- Hook ghi nhận đặt unit & bắt remote nâng cấp nếu có
 local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 	local method = getnamecallmethod()
 	local args = { ... }
 
-	if isRecording and not isScriptFiring and not checkcaller() and (method == "FireServer" or method == "InvokeServer") then
-		if not isIgnoredRemote(self.Name) then
+	if not isScriptFiring and not checkcaller() and (method == "FireServer" or method == "InvokeServer") then
+		if containsAny(self.Name, UPGRADE_KEYWORDS) then
+			capturedUpgradeRemote = self
+			capturedUpgradeArgs = args
+		end
+
+		if isRecording and not containsAny(self.Name, IGNORED_KEYWORDS) then
 			local posX, posZ = nil, nil
 			for _, v in ipairs(args) do
 				if typeof(v) == "CFrame" then
