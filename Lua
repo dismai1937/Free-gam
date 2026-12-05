@@ -1,0 +1,260 @@
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+
+local player = Players.LocalPlayer
+local SAVE_FILE = "skibi_defense_loadout_" .. tostring(game.PlaceId) .. ".json"
+
+local presets = {} -- Danh sách các đơn vị đã lưu: { { unitName, remotePath, argsData } }
+local isRecording = false
+local capturedRemoteObj = nil
+
+-- Chuyển đổi tham số sang dạng lưu được vào JSON
+local function serializeArgs(args)
+	local out = {}
+	local detectedName = "UnknownUnit"
+
+	for i, v in ipairs(args) do
+		local t = typeof(v)
+		if t == "string" then
+			out[i] = { type = "string", val = v }
+			-- Thường chuỗi đầu tiên không phải tên hành động chung chính là tên đơn vị
+			if v ~= "Place" and v ~= "PlaceUnit" and v ~= "Spawn" then
+				detectedName = v
+			end
+		elseif t == "number" then
+			out[i] = { type = "number", val = v }
+		elseif t == "boolean" then
+			out[i] = { type = "boolean", val = v }
+		elseif t == "CFrame" then
+			out[i] = { type = "CFrame", val = { v:GetComponents() } }
+		elseif t == "Vector3" then
+			out[i] = { type = "Vector3", val = { v.X, v.Y, v.Z } }
+		else
+			out[i] = { type = "nil", val = nil }
+		end
+	end
+
+	return out, detectedName
+end
+
+-- Khôi phục tham số từ JSON về kiểu dữ liệu gốc của Roblox
+local function deserializeArgs(serialized)
+	local out = {}
+	for i, item in ipairs(serialized) do
+		if item.type == "string" or item.type == "number" or item.type == "boolean" then
+			out[i] = item.val
+		elseif item.type == "CFrame" and type(item.val) == "table" and #item.val == 12 then
+			out[i] = CFrame.new(unpack(item.val))
+		elseif item.type == "Vector3" and type(item.val) == "table" and #item.val == 3 then
+			out[i] = Vector3.new(item.val[1], item.val[2], item.val[3])
+		else
+			out[i] = nil
+		end
+	end
+	return out
+end
+
+-- Tìm lại Remote theo tên trong game ở trận mới
+local function findRemoteByName(name)
+	for _, obj in ipairs(game:GetDescendants()) do
+		if obj.Name == name and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
+			return obj
+		end
+	end
+	return nil
+end
+
+local function savePresets()
+	if not writefile then return end
+	pcall(writefile, SAVE_FILE, HttpService:JSONEncode(presets))
+end
+
+local function loadPresets()
+	if not (isfile and readfile) then return end
+	local okExists, exists = pcall(isfile, SAVE_FILE)
+	if not okExists or not exists then return end
+
+	local okRead, raw = pcall(readfile, SAVE_FILE)
+	if not okRead or not raw or raw == "" then return end
+
+	local okJson, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if okJson and type(decoded) == "table" then
+		presets = decoded
+	end
+end
+
+loadPresets()
+
+-- Giao diện chính
+local gui = Instance.new("ScreenGui")
+gui.Name = "SkibiDefenseLoadout"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 260, 0, 290)
+mainFrame.Position = UDim2.new(0, 14, 0.5, -145)
+mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = gui
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 24)
+title.Position = UDim2.new(0, 8, 0, 6)
+title.BackgroundTransparency = 1
+title.TextColor3 = Color3.fromRGB(160, 215, 255)
+title.TextSize = 13
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "Đội Hình Phòng Thủ (" .. #presets .. ")"
+title.Parent = mainFrame
+
+local recBtn = Instance.new("TextButton")
+recBtn.Size = UDim2.new(0.58, -10, 0, 28)
+recBtn.Position = UDim2.new(0, 8, 0, 34)
+recBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 68)
+recBtn.TextColor3 = Color3.new(1, 1, 1)
+recBtn.TextSize = 12
+recBtn.Font = Enum.Font.GothamBold
+recBtn.Text = "Ghi đơn vị: TẮT"
+recBtn.Parent = mainFrame
+
+local clearBtn = Instance.new("TextButton")
+clearBtn.Size = UDim2.new(0.42, -10, 0, 28)
+clearBtn.Position = UDim2.new(0.58, 2, 0, 34)
+clearBtn.BackgroundColor3 = Color3.fromRGB(150, 50, 50)
+clearBtn.TextColor3 = Color3.new(1, 1, 1)
+clearBtn.TextSize = 12
+clearBtn.Font = Enum.Font.GothamBold
+clearBtn.Text = "Xóa tất cả"
+clearBtn.Parent = mainFrame
+
+local listScroll = Instance.new("ScrollingFrame")
+listScroll.Size = UDim2.new(1, -16, 1, -76)
+listScroll.Position = UDim2.new(0, 8, 0, 68)
+listScroll.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+listScroll.BorderSizePixel = 0
+listScroll.ScrollBarThickness = 4
+listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+listScroll.Parent = mainFrame
+
+local uiList = Instance.new("UIListLayout")
+uiList.Padding = UDim.new(0, 6)
+uiList.Parent = listScroll
+
+local function placeUnitFromPreset(entry)
+	local remote = capturedRemoteObj or findRemoteByName(entry.remoteName)
+	if not remote then return end
+
+	local args = deserializeArgs(entry.argsData)
+	if remote:IsA("RemoteEvent") then
+		remote:FireServer(unpack(args))
+	elseif remote:IsA("RemoteFunction") then
+		task.spawn(function()
+			remote:InvokeServer(unpack(args))
+		end)
+	end
+end
+
+local function rebuildList()
+	for _, child in ipairs(listScroll:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+
+	title.Text = "Đội Hình Phòng Thủ (" .. #presets .. ")"
+
+	for idx, entry in ipairs(presets) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 34)
+		row.BackgroundColor3 = Color3.fromRGB(42, 46, 58)
+		row.BorderSizePixel = 0
+		row.Parent = listScroll
+
+		local placeBtn = Instance.new("TextButton")
+		placeBtn.Size = UDim2.new(1, -34, 1, 0)
+		placeBtn.Position = UDim2.new(0, 0, 0, 0)
+		placeBtn.BackgroundColor3 = Color3.fromRGB(46, 130, 95)
+		placeBtn.TextColor3 = Color3.new(1, 1, 1)
+		placeBtn.TextSize = 12
+		placeBtn.Font = Enum.Font.GothamBold
+		placeBtn.TextXAlignment = Enum.TextXAlignment.Left
+		placeBtn.Text = string.format("  #%d Đặt: %s (%s)", idx, entry.unitName, entry.posLabel or "")
+		placeBtn.Parent = row
+
+		placeBtn.MouseButton1Click:Connect(function()
+			placeUnitFromPreset(entry)
+		end)
+
+		local delOne = Instance.new("TextButton")
+		delOne.Size = UDim2.new(0, 30, 1, 0)
+		delOne.Position = UDim2.new(1, -30, 0, 0)
+		delOne.BackgroundColor3 = Color3.fromRGB(160, 60, 60)
+		delOne.TextColor3 = Color3.new(1, 1, 1)
+		delOne.TextSize = 12
+		delOne.Font = Enum.Font.GothamBold
+		delOne.Text = "X"
+		delOne.Parent = row
+
+		delOne.MouseButton1Click:Connect(function()
+			table.remove(presets, idx)
+			savePresets()
+			rebuildList()
+		end)
+	end
+
+	listScroll.CanvasSize = UDim2.new(0, 0, 0, #presets * 40)
+end
+
+recBtn.MouseButton1Click:Connect(function()
+	isRecording = not isRecording
+	recBtn.Text = isRecording and "Ghi đơn vị: BẬT" or "Ghi đơn vị: TẮT"
+	recBtn.BackgroundColor3 = isRecording and Color3.fromRGB(200, 120, 30) or Color3.fromRGB(50, 55, 68)
+end)
+
+clearBtn.MouseButton1Click:Connect(function()
+	presets = {}
+	savePresets()
+	rebuildList()
+end)
+
+-- Bắt lệnh đặt đơn vị khi đang bật chế độ Ghi
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+	local method = getnamecallmethod()
+	local args = { ... }
+
+	if isRecording and not checkcaller() and (method == "FireServer" or method == "InvokeServer") then
+		local posText = nil
+		for _, v in ipairs(args) do
+			if typeof(v) == "CFrame" then
+				posText = string.format("%d, %d", math.floor(v.X), math.floor(v.Z))
+				break
+			elseif typeof(v) == "Vector3" then
+				posText = string.format("%d, %d", math.floor(v.X), math.floor(v.Z))
+				break
+			end
+		end
+
+		if posText then
+			capturedRemoteObj = self
+			local serialized, unitName = serializeArgs(args)
+			table.insert(presets, {
+				unitName = unitName,
+				remoteName = self.Name,
+				posLabel = posText,
+				argsData = serialized
+			})
+			savePresets()
+			task.defer(rebuildList)
+		end
+	end
+
+	return oldNamecall(self, ...)
+end))
+
+rebuildList()
+                                    
