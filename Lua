@@ -1,18 +1,15 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
 local SAVE_FILE = "skibi_defense_loadout_" .. tostring(game.PlaceId) .. ".json"
 
 local presets = {}
-local unitCosts = {} -- [unitName] = costNumber (học tự động khi đặt hoặc từ thông báo giá)
-local lastDetectedCash = nil
-
 local isRecording = false
 local isScriptFiring = false
 local autoUpgradeAll = false
-local autoSkipWave = false
 local autoSpeed2x = false
 local upgradeInterval = 3
 
@@ -38,75 +35,6 @@ local function containsAny(str, list)
 	end
 	return false
 end
-
-local function parseMoneyNumber(txt)
-	if type(txt) ~= "string" then return nil end
-	-- Bắt chuỗi dạng $5400, $12,500 hoặc 5.4K / 5400
-	local clean = string.gsub(txt, "[,%s]", "")
-	local kMatch = string.match(clean, "%$?([%d%.]+)[kK]")
-	if kMatch then
-		local n = tonumber(kMatch)
-		if n then return math.floor(n * 1000) end
-	end
-	local mMatch = string.match(clean, "%$?([%d%.]+)[mM]")
-	if mMatch then
-		local n = tonumber(mMatch)
-		if n then return math.floor(n * 1000000) end
-	end
-	local numStr = string.match(clean, "%$([%d]+)")
-	if numStr then
-		return tonumber(numStr)
-	end
-	return nil
-end
-
--- Đọc số tiền hiện tại từ PlayerGui (ví dụ label hiển thị $975)
-local function getCurrentCash()
-	local pg = player:FindFirstChild("PlayerGui")
-	if not pg then return lastDetectedCash end
-	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
-
-	local bestCash = nil
-	for _, obj in ipairs(pg:GetDescendants()) do
-		if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible and (not ownGui or not obj:IsDescendantOf(ownGui)) then
-			local txt = obj.Text
-			if txt and string.find(txt, "%$", 1, false) and #txt <= 18 then
-				local val = parseMoneyNumber(txt)
-				if val and val >= 0 then
-					bestCash = val
-					lastDetectedCash = val
-				end
-			end
-		end
-	end
-
-	return bestCash or lastDetectedCash
-end
-
--- Theo dõi thông báo lỗi thiếu tiền trên màn hình để tự lưu giá tiền của unit đó
-task.spawn(function()
-	while true do
-		task.wait(0.4)
-		local pg = player:FindFirstChild("PlayerGui")
-		if pg then
-			for _, obj in ipairs(pg:GetDescendants()) do
-				if obj:IsA("TextLabel") and obj.Visible and obj.Text ~= "" then
-					local low = string.lower(obj.Text)
-					if string.find(low, "more cash", 1, true) or string.find(low, "not enough", 1, true) then
-						local reqCash = parseMoneyNumber(obj.Text)
-						if reqCash and reqCash > 0 then
-							for unitName, _ in pairs(autoGroupLoops) do
-								if not unitCosts[unitName] then
-									unitCosts[unitName] = reqCash
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-end)
 
 local function getInstancePath(inst)
 	local parts = {}
@@ -262,43 +190,71 @@ local function findGameButton(keywords)
 	return nil
 end
 
-local function clickGuiButton(btn)
-	if not btn or not btn:IsA("GuiButton") then return false end
-	local ok = pcall(function()
-		for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do
-			conn:Fire()
-		end
+local function tapAtScreenPos(x, y)
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		task.wait(0.05)
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
 	end)
-	if not ok then
-		pcall(function()
-			btn.Activated:Fire()
-		end)
-	end
-	return true
 end
 
--- Bấm nút tốc độ ở góc trái (hỗ trợ cả TextButton lẫn ImageButton như >> / >>> / Speed)
+local function clickGuiButton(btn)
+	if not btn or not btn:IsA("GuiButton") then return false end
+	local fired = false
+	pcall(function()
+		if getconnections then
+			for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do
+				conn:Fire()
+				fired = true
+			end
+			for _, conn in ipairs(getconnections(btn.MouseButton1Down)) do
+				conn:Fire()
+				fired = true
+			end
+		end
+	end)
+	pcall(function()
+		btn.Activated:Fire()
+		fired = true
+	end)
+	local absPos = btn.AbsolutePosition
+	local absSize = btn.AbsoluteSize
+	if absSize.X > 0 and absSize.Y > 0 then
+		tapAtScreenPos(absPos.X + absSize.X * 0.5, absPos.Y + absSize.Y * 0.5)
+		fired = true
+	end
+	return fired
+end
+
+-- Tìm và bấm nút tốc độ ở góc trái màn hình
 local function stepSpeedButton()
-	local btn = findGameButton({ ">>", ">>>", "2x", "1x", "speed", "tốc độ", "fast" })
+	local btn = findGameButton({ ">>", ">>>", "2x", "1x", "speed", "tốc độ", "fast", "x2", "x1" })
 	if btn then
 		return clickGuiButton(btn)
 	end
 
-	-- Dự phòng: quét GuiButton ở nửa trái màn hình gần khu vực tốc độ
+	-- Quét mọi GuiButton ở nửa trái màn hình có tên/vị trí gần cụm tốc độ
 	local pg = player:FindFirstChild("PlayerGui")
-	if not pg then return false end
-	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
-	for _, obj in ipairs(pg:GetDescendants()) do
-		if obj:IsA("GuiButton") and obj.Visible and (not ownGui or not obj:IsDescendantOf(ownGui)) then
-			local pos = obj.AbsolutePosition
-			if pos.X < 260 and pos.Y > 80 and pos.Y < 450 then
-				local n = string.lower(obj.Name)
-				if string.find(n, "speed", 1, true) or string.find(n, "x2", 1, true) or string.find(n, "skip", 1, true) == nil and string.find(n, "rate", 1, true) then
-					return clickGuiButton(obj)
+	if pg then
+		local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
+		for _, obj in ipairs(pg:GetDescendants()) do
+			if obj:IsA("GuiButton") and obj.Visible and (not ownGui or not obj:IsDescendantOf(ownGui)) then
+				local pos = obj.AbsolutePosition
+				local size = obj.AbsoluteSize
+				if pos.X < 220 and size.X >= 18 and size.Y >= 18 then
+					local lowName = string.lower(obj.Name)
+					if string.find(lowName, "speed", 1, true)
+						or string.find(lowName, "2x", 1, true)
+						or string.find(lowName, "1x", 1, true)
+						or string.find(lowName, "turbo", 1, true)
+						or string.find(lowName, "fast", 1, true) then
+						return clickGuiButton(obj)
+					end
 				end
 			end
 		end
 	end
+
 	return false
 end
 
@@ -325,8 +281,11 @@ local function triggerUpgradeAll()
 end
 
 local function triggerSkipWave()
-	local btn = findGameButton({ "bỏ qua đợt sóng", "skip wave", "skipwave", "bỏ qua" })
-	return clickGuiButton(btn)
+	local btn = findGameButton({ "bỏ qua đợt sóng", "skip wave", "skipwave", "bỏ qua", "skip" })
+	if btn then
+		return clickGuiButton(btn)
+	end
+	return false
 end
 
 local function getGroupedUnits()
@@ -433,7 +392,7 @@ clearBtn.Font = Enum.Font.GothamBold
 clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
--- Hàng 2: Auto x2 (Đỏ) | Auto Skip (Xanh lá) | Up Tất Cả (Vàng)
+-- Hàng 2: Auto x2 (Đỏ) | Skip Wave bấm 1 phát (Xanh lá) | Up Tất Cả (Vàng)
 local speedBtn = Instance.new("TextButton")
 speedBtn.Size = UDim2.new(0.32, -8, 0, 28)
 speedBtn.Position = UDim2.new(0, 8, 0, 66)
@@ -451,7 +410,7 @@ skipBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 75)
 skipBtn.TextColor3 = Color3.new(1, 1, 1)
 skipBtn.TextSize = 11
 skipBtn.Font = Enum.Font.GothamBold
-skipBtn.Text = "Auto Skip: TẮT"
+skipBtn.Text = "Skip Wave"
 skipBtn.Parent = mainFrame
 
 local upAllNowBtn = Instance.new("TextButton")
@@ -501,47 +460,22 @@ uiList.Parent = listScroll
 
 local groupAutoButtons = {}
 
--- Kiểm tra đủ tiền trước khi đặt (nếu đã biết giá của unit đó)
-local function hasEnoughCashForUnit(unitName)
-	local cost = unitCosts[unitName]
-	if not cost then return true end
-	local cash = getCurrentCash()
-	if not cash then return true end
-	return cash >= cost
-end
-
--- Đặt các ô còn trống khi đủ tiền; trả về true nếu toàn bộ vị trí của nhóm đã đầy
+-- Đặt thẳng các vị trí còn trống trong nhóm (không chặn tiền)
 local function runGroupSmart(group, btnTextTarget)
 	local total = #group.items
 	local occupiedCount = 0
-
-	if not hasEnoughCashForUnit(group.unitName) then
-		local need = unitCosts[group.unitName]
-		local curCash = getCurrentCash() or 0
-		title.Text = string.format("Chờ tiền %s: $%d/$%d", group.unitName, curCash, need)
-		return false
-	end
 
 	for i, entry in ipairs(group.items) do
 		if isSpotOccupied(entry.x, entry.z) then
 			occupiedCount += 1
 		else
-			if not hasEnoughCashForUnit(group.unitName) then
-				break
-			end
 			if btnTextTarget then
 				btnTextTarget.Text = string.format("Đặt %s (%d/%d)", group.unitName, i, total)
 			end
-			local beforeCash = getCurrentCash()
 			sendPresetRemote(entry)
 			task.wait(0.32)
-
 			if isSpotOccupied(entry.x, entry.z) then
 				occupiedCount += 1
-				local afterCash = getCurrentCash()
-				if beforeCash and afterCash and afterCash < beforeCash and not unitCosts[group.unitName] then
-					unitCosts[group.unitName] = beforeCash - afterCash
-				end
 			end
 		end
 	end
@@ -659,7 +593,7 @@ end)
 
 clearBtn.MouseButton1Click:Connect(function()
 	presets = {}
-    autoGroupLoops = {}
+	autoGroupLoops = {}
 	savePresets()
 	rebuildList()
 end)
@@ -673,13 +607,9 @@ speedBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
+-- Bấm 1 phát là skip wave luôn, không cần bật tắt
 skipBtn.MouseButton1Click:Connect(function()
-	autoSkipWave = not autoSkipWave
-	skipBtn.Text = autoSkipWave and "Auto Skip: BẬT" or "Auto Skip: TẮT"
-	skipBtn.BackgroundColor3 = autoSkipWave and Color3.fromRGB(35, 175, 85) or Color3.fromRGB(45, 145, 75)
-	if autoSkipWave then
-		triggerSkipWave()
-	end
+	triggerSkipWave()
 end)
 
 upAllNowBtn.MouseButton1Click:Connect(function()
@@ -726,17 +656,7 @@ task.spawn(function()
 	end
 end)
 
--- Vòng lặp Auto Skip Wave
-task.spawn(function()
-	while true do
-		task.wait(1.5)
-		if autoSkipWave then
-			triggerSkipWave()
-		end
-	end
-end)
-
--- Vòng lặp Auto đặt theo nhóm (chờ đủ tiền mới đặt, bỏ qua ô đã có unit & tự dừng khi đủ quân)
+-- Vòng lặp Auto đặt theo nhóm
 task.spawn(function()
 	local timers = {}
 	while true do
