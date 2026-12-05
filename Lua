@@ -6,8 +6,8 @@ local SAVE_FILE = "skibi_defense_loadout_" .. tostring(game.PlaceId) .. ".json"
 
 local presets = {}
 local isRecording = false
+local isPlacingAll = false
 
--- Bỏ qua các remote chạy ngầm (xoay hướng, bóng mờ preview, đồng bộ...)
 local IGNORED_KEYWORDS = {
 	"preview", "ghost", "hover", "look", "rotate", "tilt",
 	"head", "neck", "sync", "mouse", "cursor", "aim", "move"
@@ -23,7 +23,6 @@ local function isIgnoredRemote(remoteName)
 	return false
 end
 
--- Lấy đường dẫn chính xác của Remote trong game
 local function getInstancePath(inst)
 	local parts = {}
 	local cur = inst
@@ -87,13 +86,10 @@ local function deserializeArgs(serialized)
 	return out
 end
 
--- Kiểm tra trùng: cùng tên unit và cách nhau dưới 3 studs thì không lưu thêm
 local function isDuplicatePreset(unitName, x, z)
 	for _, item in ipairs(presets) do
 		if item.unitName == unitName and item.x and item.z then
-			local dx = math.abs(item.x - x)
-			local dz = math.abs(item.z - z)
-			if dx < 3 and dz < 3 then
+			if math.abs(item.x - x) < 3 and math.abs(item.z - z) < 3 then
 				return true
 			end
 		end
@@ -129,8 +125,8 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 265, 0, 290)
-mainFrame.Position = UDim2.new(0, 14, 0.5, -145)
+mainFrame.Size = UDim2.new(0, 265, 0, 326)
+mainFrame.Position = UDim2.new(0, 14, 0.5, -163)
 mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -168,9 +164,19 @@ clearBtn.Font = Enum.Font.GothamBold
 clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
+local placeAllBtn = Instance.new("TextButton")
+placeAllBtn.Size = UDim2.new(1, -16, 0, 30)
+placeAllBtn.Position = UDim2.new(0, 8, 0, 68)
+placeAllBtn.BackgroundColor3 = Color3.fromRGB(35, 115, 185)
+placeAllBtn.TextColor3 = Color3.new(1, 1, 1)
+placeAllBtn.TextSize = 12
+placeAllBtn.Font = Enum.Font.GothamBold
+placeAllBtn.Text = "Đặt tất cả (" .. #presets .. " đơn vị)"
+placeAllBtn.Parent = mainFrame
+
 local listScroll = Instance.new("ScrollingFrame")
-listScroll.Size = UDim2.new(1, -16, 1, -76)
-listScroll.Position = UDim2.new(0, 8, 0, 68)
+listScroll.Size = UDim2.new(1, -16, 1, -112)
+listScroll.Position = UDim2.new(0, 8, 0, 104)
 listScroll.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
 listScroll.BorderSizePixel = 0
 listScroll.ScrollBarThickness = 4
@@ -187,12 +193,7 @@ local function setRecordingState(state)
 	recBtn.BackgroundColor3 = isRecording and Color3.fromRGB(200, 120, 30) or Color3.fromRGB(50, 55, 68)
 end
 
-local function placeUnitFromPreset(entry)
-	-- Tự tắt Ghi khi bấm Đặt để không ghi đè
-	if isRecording then
-		setRecordingState(false)
-	end
-
+local function sendPresetRemote(entry)
 	local remote = resolveInstancePath(entry.remotePath)
 	if not remote then
 		for _, obj in ipairs(game:GetDescendants()) do
@@ -202,23 +203,66 @@ local function placeUnitFromPreset(entry)
 			end
 		end
 	end
+	if not remote then return false end
 
-	if not remote then
-		title.Text = "Lỗi: Không tìm thấy Remote đặt!"
-		return
-	end
-
-	title.Text = "Đã gửi lệnh đặt: " .. tostring(entry.unitName)
 	local args = deserializeArgs(entry.argsData)
-
 	if remote:IsA("RemoteEvent") then
 		remote:FireServer(unpack(args))
+		return true
 	elseif remote:IsA("RemoteFunction") then
 		task.spawn(function()
 			remote:InvokeServer(unpack(args))
 		end)
+		return true
+	end
+	return false
+end
+
+local function placeUnitFromPreset(entry)
+	if isRecording then
+		setRecordingState(false)
+	end
+	local ok = sendPresetRemote(entry)
+	title.Text = ok and ("Đã đặt: " .. tostring(entry.unitName)) or "Lỗi: Không tìm thấy Remote!"
+end
+
+local function updateButtonsText()
+	title.Text = "Đội Hình Phòng Thủ (" .. #presets .. ")"
+	if not isPlacingAll then
+		placeAllBtn.Text = "Đặt tất cả (" .. #presets .. " đơn vị)"
 	end
 end
+
+placeAllBtn.MouseButton1Click:Connect(function()
+	if isPlacingAll then
+		-- Bấm lần nữa khi đang chạy để dừng giữa chừng
+		isPlacingAll = false
+		placeAllBtn.Text = "Đặt tất cả (" .. #presets .. " đơn vị)"
+		return
+	end
+
+	if #presets == 0 then
+		title.Text = "Chưa có đơn vị nào để đặt!"
+		return
+	end
+
+	if isRecording then
+		setRecordingState(false)
+	end
+
+	isPlacingAll = true
+	task.spawn(function()
+		for i, entry in ipairs(presets) do
+			if not isPlacingAll then break end
+			placeAllBtn.Text = string.format("Đang đặt %d/%d...", i, #presets)
+			title.Text = string.format("Đặt [%d/%d]: %s", i, #presets, tostring(entry.unitName))
+			sendPresetRemote(entry)
+			task.wait(0.35)
+		end
+		isPlacingAll = false
+		updateButtonsText()
+	end)
+end)
 
 local function rebuildList()
 	for _, child in ipairs(listScroll:GetChildren()) do
@@ -227,7 +271,7 @@ local function rebuildList()
 		end
 	end
 
-	title.Text = "Đội Hình Phòng Thủ (" .. #presets .. ")"
+	updateButtonsText()
 
 	for idx, entry in ipairs(presets) do
 		local row = Instance.new("Frame")
@@ -275,6 +319,7 @@ recBtn.MouseButton1Click:Connect(function()
 end)
 
 clearBtn.MouseButton1Click:Connect(function()
+	isPlacingAll = false
 	presets = {}
 	savePresets()
 	rebuildList()
