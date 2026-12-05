@@ -1,4 +1,5 @@
 local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
@@ -9,6 +10,7 @@ local isRecording = false
 local isScriptFiring = false
 local autoUpgradeAll = false
 local autoSkipWave = false
+local autoSpeed2x = false
 local upgradeInterval = 3
 
 local autoGroupLoops = {} -- [unitName] = { enabled = bool, interval = number }
@@ -125,20 +127,66 @@ end
 
 loadPresets()
 
--- Tìm nút UI của game (tốc độ, auto skip wave, nâng cấp tất cả)
+-- Kiểm tra xem tại tọa độ (x, z) trên map đã có unit đặt sẵn chưa (tránh đặt đè & báo tối đa)
+local function isSpotOccupied(x, z, unitName)
+	if not (x and z) then return false end
+	local targetVec = Vector2.new(x, z)
+	local char = player.Character
+
+	-- Ưu tiên tìm trong thư mục chứa Unit của game nếu có
+	local searchRoots = {}
+	for _, name in ipairs({ "Units", "Towers", "PlacedUnits", "Entities", "Troops" }) do
+		local folder = Workspace:FindFirstChild(name)
+		if folder then
+			table.insert(searchRoots, folder)
+		end
+	end
+	if #searchRoots == 0 then
+		searchRoots = { Workspace }
+	end
+
+	for _, root in ipairs(searchRoots) do
+		for _, obj in ipairs(root:GetChildren()) do
+			if obj:IsA("Model") and obj ~= char and not Players:GetPlayerFromCharacter(obj) then
+				-- Bỏ qua bóng mờ preview nếu có
+				local lowName = string.lower(obj.Name)
+				if not string.find(lowName, "preview", 1, true) and not string.find(lowName, "ghost", 1, true) then
+					local pivot = obj:GetPivot().Position
+					local dist2D = (Vector2.new(pivot.X, pivot.Z) - targetVec).Magnitude
+					if dist2D <= 2.8 then
+						return true
+					end
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+local function getButtonText(btn)
+	local texts = {}
+	if btn:IsA("TextButton") and btn.Text ~= "" then
+		table.insert(texts, btn.Text)
+	end
+	for _, child in ipairs(btn:GetDescendants()) do
+		if child:IsA("TextLabel") and child.Text ~= "" then
+			table.insert(texts, child.Text)
+		end
+	end
+	return table.concat(texts, " ")
+end
+
 local function findGameButton(keywords)
 	local pg = player:FindFirstChild("PlayerGui")
 	if not pg then return nil end
+	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
+
 	for _, obj in ipairs(pg:GetDescendants()) do
-		if obj:IsA("GuiButton") and obj.Visible and obj.Name ~= "SkibiDefenseLoadout" and not obj:IsDescendantOf(pg:FindFirstChild("SkibiDefenseLoadout") or Instance.new("Folder")) then
-			local txt = obj:IsA("TextButton") and obj.Text or ""
-			if containsAny(obj.Name, keywords) or containsAny(txt, keywords) then
+		if obj:IsA("GuiButton") and obj.Visible and (not ownGui or not obj:IsDescendantOf(ownGui)) then
+			local fullTxt = getButtonText(obj)
+			if containsAny(obj.Name, keywords) or containsAny(fullTxt, keywords) then
 				return obj
-			end
-			for _, child in ipairs(obj:GetDescendants()) do
-				if child:IsA("TextLabel") and containsAny(child.Text, keywords) then
-					return obj
-				end
 			end
 		end
 	end
@@ -158,6 +206,17 @@ local function clickGuiButton(btn)
 		end)
 	end
 	return true
+end
+
+-- Giữ tốc độ ở mức x2 (chỉ bấm khi thấy đang ở 1x / > hoặc chưa phải 2x)
+local function ensureSpeed2x()
+	local btn = findGameButton({ "1x", "2x", ">>>", "tốc độ", "speed", "x1", "x2" })
+	if not btn then return end
+	local txt = string.lower(getButtonText(btn))
+	-- Nếu nút hiển thị đang là 1x / x1 thì bấm để chuyển lên 2x
+	if string.find(txt, "1x", 1, true) or string.find(txt, "x1", 1, true) then
+		clickGuiButton(btn)
+	end
 end
 
 local function triggerUpgradeAll()
@@ -180,11 +239,6 @@ local function triggerUpgradeAll()
 		return true
 	end
 	return false
-end
-
-local function triggerSpeedToggle()
-	local btn = findGameButton({ "1x", "2x", ">>>", "tốc độ", "speed", "x1", "x2" })
-	return clickGuiButton(btn)
 end
 
 local function triggerSkipWave()
@@ -257,7 +311,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 310, 0, 380)
+mainFrame.Size = UDim2.new(0, 315, 0, 380)
 mainFrame.Position = UDim2.new(0, 12, 0.5, -190)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 mainFrame.BorderSizePixel = 0
@@ -276,7 +330,6 @@ title.TextXAlignment = Enum.TextXAlignment.Left
 title.Text = "Skibi Auto + Nhóm"
 title.Parent = mainFrame
 
--- Hàng 1: Ghi & Xóa tất cả
 local recBtn = Instance.new("TextButton")
 recBtn.Size = UDim2.new(0.58, -10, 0, 28)
 recBtn.Position = UDim2.new(0, 8, 0, 32)
@@ -297,15 +350,15 @@ clearBtn.Font = Enum.Font.GothamBold
 clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
--- Hàng 2: 3 nút nhanh theo màu khoanh (Đỏ Speed | Xanh Skip Wave | Vàng Up All)
+-- Hàng 2: Auto x2 (Đỏ) | Auto Skip (Xanh lá) | Up Tất Cả (Vàng)
 local speedBtn = Instance.new("TextButton")
 speedBtn.Size = UDim2.new(0.32, -8, 0, 28)
 speedBtn.Position = UDim2.new(0, 8, 0, 66)
-speedBtn.BackgroundColor3 = Color3.fromRGB(185, 45, 55)
+speedBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 55)
 speedBtn.TextColor3 = Color3.new(1, 1, 1)
 speedBtn.TextSize = 11
 speedBtn.Font = Enum.Font.GothamBold
-speedBtn.Text = "Tốc độ x1/x2"
+speedBtn.Text = "Auto x2: TẮT"
 speedBtn.Parent = mainFrame
 
 local skipBtn = Instance.new("TextButton")
@@ -350,7 +403,6 @@ autoUpToggleBtn.Font = Enum.Font.GothamBold
 autoUpToggleBtn.Text = "Auto Nâng Cấp Tất Cả: TẮT"
 autoUpToggleBtn.Parent = mainFrame
 
--- Danh sách nhóm đơn vị (mỗi nhóm có ô nhập giây + nút Auto + nút Đặt + nút Xóa)
 local listScroll = Instance.new("ScrollingFrame")
 listScroll.Size = UDim2.new(1, -16, 1, -142)
 listScroll.Position = UDim2.new(0, 8, 0, 134)
@@ -364,21 +416,37 @@ local uiList = Instance.new("UIListLayout")
 uiList.Padding = UDim.new(0, 6)
 uiList.Parent = listScroll
 
-local function runGroupOnce(group, btnTextTarget)
-	local count = #group.items
+local groupAutoButtons = {} -- [unitName] = TextButton
+
+-- Đặt các vị trí còn trống trong nhóm; trả về true nếu toàn bộ vị trí của nhóm đã đầy
+local function runGroupSmart(group, btnTextTarget)
+	local total = #group.items
+	local occupiedCount = 0
+
 	for i, entry in ipairs(group.items) do
-		if btnTextTarget then
-			btnTextTarget.Text = string.format("Đặt %s (%d/%d)", group.unitName, i, count)
+		if isSpotOccupied(entry.x, entry.z, group.unitName) then
+			occupiedCount += 1
+		else
+			if btnTextTarget then
+				btnTextTarget.Text = string.format("Đặt %s (%d/%d)", group.unitName, i, total)
+			end
+			sendPresetRemote(entry)
+			task.wait(0.32)
+			if isSpotOccupied(entry.x, entry.z, group.unitName) then
+				occupiedCount += 1
+			end
 		end
-		sendPresetRemote(entry)
-		task.wait(0.3)
 	end
+
 	if btnTextTarget then
-		btnTextTarget.Text = string.format("Đặt %s (x%d)", group.unitName, count)
+		btnTextTarget.Text = string.format("Đặt %s (%d/%d)", group.unitName, occupiedCount, total)
 	end
+
+	return occupiedCount >= total
 end
 
 local function rebuildList()
+	groupAutoButtons = {}
 	for _, child in ipairs(listScroll:GetChildren()) do
 		if child:IsA("Frame") then
 			child:Destroy()
@@ -429,6 +497,7 @@ local function rebuildList()
 		autoGroupBtn.Font = Enum.Font.GothamBold
 		autoGroupBtn.Text = cfg.enabled and "Auto: ON" or "Auto: OFF"
 		autoGroupBtn.Parent = row
+		groupAutoButtons[gName] = autoGroupBtn
 
 		local delBtn = Instance.new("TextButton")
 		delBtn.Size = UDim2.new(0.14, -2, 1, 0)
@@ -442,7 +511,7 @@ local function rebuildList()
 
 		placeBtn.MouseButton1Click:Connect(function()
 			task.spawn(function()
-				runGroupOnce(group, placeBtn)
+				runGroupSmart(group, placeBtn)
 			end)
 		end)
 
@@ -488,7 +557,12 @@ clearBtn.MouseButton1Click:Connect(function()
 end)
 
 speedBtn.MouseButton1Click:Connect(function()
-	triggerSpeedToggle()
+	autoSpeed2x = not autoSpeed2x
+	speedBtn.Text = autoSpeed2x and "Auto x2: BẬT" or "Auto x2: TẮT"
+	speedBtn.BackgroundColor3 = autoSpeed2x and Color3.fromRGB(215, 50, 60) or Color3.fromRGB(160, 45, 55)
+	if autoSpeed2x then
+		ensureSpeed2x()
+	end
 end)
 
 skipBtn.MouseButton1Click:Connect(function()
@@ -523,7 +597,17 @@ autoUpToggleBtn.MouseButton1Click:Connect(function()
 	autoUpToggleBtn.BackgroundColor3 = autoUpgradeAll and Color3.fromRGB(45, 155, 95) or Color3.fromRGB(165, 125, 20)
 end)
 
--- Vòng lặp Auto nâng cấp tất cả theo chu kỳ giây
+-- Vòng lặp Auto giữ tốc độ x2
+task.spawn(function()
+	while true do
+		task.wait(1.2)
+		if autoSpeed2x then
+			ensureSpeed2x()
+		end
+	end
+end)
+
+-- Vòng lặp Auto nâng cấp tất cả
 task.spawn(function()
 	while true do
 		local waitSec = math.max(0.5, tonumber(upgradeInterval) or 3)
@@ -544,7 +628,7 @@ task.spawn(function()
 	end
 end)
 
--- Vòng lặp Auto đặt theo từng nhóm với thời gian tùy chỉnh riêng
+-- Vòng lặp Auto đặt theo nhóm (bỏ qua ô đã có unit & tự tắt Auto khi đã đặt đủ số lượng)
 task.spawn(function()
 	local timers = {}
 	while true do
@@ -557,7 +641,15 @@ task.spawn(function()
 					timers[unitName] = 0
 					for _, group in ipairs(getGroupedUnits()) do
 						if group.unitName == unitName then
-							runGroupOnce(group, nil)
+							local isFull = runGroupSmart(group, nil)
+							if isFull then
+								cfg.enabled = false
+								local btn = groupAutoButtons[unitName]
+								if btn then
+									btn.Text = "Đủ (" .. #group.items .. ")"
+									btn.BackgroundColor3 = Color3.fromRGB(40, 120, 160)
+								end
+							end
 							break
 						end
 					end
@@ -569,7 +661,6 @@ task.spawn(function()
 	end
 end)
 
--- Hook ghi nhận đặt unit & bắt remote nâng cấp nếu có
 local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 	local method = getnamecallmethod()
