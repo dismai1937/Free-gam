@@ -1,0 +1,2 @@
+# Free-gam
+Gamepass
