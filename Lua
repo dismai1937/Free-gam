@@ -7,13 +7,26 @@ local player = Players.LocalPlayer
 local SAVE_FILE = "skibi_defense_loadout_" .. tostring(game.PlaceId) .. ".json"
 
 local presets = {}
+local savedSettings = {
+	autoSkipWave = false,
+	autoSpeed2x = false,
+	autoUpgradeAll = false,
+	autoReplay = false,
+	autoClickStart = false,
+	upgradeInterval = 3
+}
+
 local isRecording = false
 local isScriptFiring = false
-local autoUpgradeAll = false
-local autoSpeed2x = false
-local upgradeInterval = 3
+local isMinimized = false
+local autoUpgradeAll = savedSettings.autoUpgradeAll
+local autoSkipWave = savedSettings.autoSkipWave
+local autoSpeed2x = savedSettings.autoSpeed2x
+local autoReplay = savedSettings.autoReplay
+local autoClickStart = savedSettings.autoClickStart
+local upgradeInterval = savedSettings.upgradeInterval
 
-local autoGroupLoops = {} -- [unitName] = { enabled = bool, interval = number }
+local autoGroupLoops = {} -- [unitName] = { enabled = bool, interval = number, wasAutoEnabled = bool }
 local capturedUpgradeRemote = nil
 local capturedUpgradeArgs = nil
 
@@ -108,24 +121,51 @@ local function isDuplicatePreset(unitName, x, z)
 	return false
 end
 
-local function savePresets()
+local function saveAllData()
 	if not writefile then return end
-	pcall(writefile, SAVE_FILE, HttpService:JSONEncode(presets))
+	local payload = {
+		presets = presets,
+		settings = {
+			autoSkipWave = autoSkipWave,
+			autoSpeed2x = autoSpeed2x,
+			autoUpgradeAll = autoUpgradeAll,
+			autoReplay = autoReplay,
+			autoClickStart = autoClickStart,
+			upgradeInterval = upgradeInterval
+		}
+	}
+	pcall(writefile, SAVE_FILE, HttpService:JSONEncode(payload))
 end
 
-local function loadPresets()
+local function loadAllData()
 	if not (isfile and readfile) then return end
 	local okExists, exists = pcall(isfile, SAVE_FILE)
 	if not okExists or not exists then return end
 	local okRead, raw = pcall(readfile, SAVE_FILE)
 	if not okRead or not raw or raw == "" then return end
 	local okJson, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if okJson and type(decoded) == "table" then
+	if not okJson or type(decoded) ~= "table" then return end
+
+	if type(decoded.presets) == "table" then
+		presets = decoded.presets
+	elseif #decoded > 0 then
 		presets = decoded
+	end
+
+	if type(decoded.settings) == "table" then
+		local s = decoded.settings
+		if type(s.autoSkipWave) == "boolean" then autoSkipWave = s.autoSkipWave end
+		if type(s.autoSpeed2x) == "boolean" then autoSpeed2x = s.autoSpeed2x end
+		if type(s.autoUpgradeAll) == "boolean" then autoUpgradeAll = s.autoUpgradeAll end
+		if type(s.autoReplay) == "boolean" then autoReplay = s.autoReplay end
+		if type(s.autoClickStart) == "boolean" then autoClickStart = s.autoClickStart end
+		if type(s.upgradeInterval) == "number" and s.upgradeInterval >= 0.5 then
+			upgradeInterval = s.upgradeInterval
+		end
 	end
 end
 
-loadPresets()
+loadAllData()
 
 local function isSpotOccupied(x, z)
 	if not (x and z) then return false end
@@ -226,14 +266,12 @@ local function clickGuiButton(btn)
 	return fired
 end
 
--- Tìm và bấm nút tốc độ ở góc trái màn hình
 local function stepSpeedButton()
 	local btn = findGameButton({ ">>", ">>>", "2x", "1x", "speed", "tốc độ", "fast", "x2", "x1" })
 	if btn then
 		return clickGuiButton(btn)
 	end
 
-	-- Quét mọi GuiButton ở nửa trái màn hình có tên/vị trí gần cụm tốc độ
 	local pg = player:FindFirstChild("PlayerGui")
 	if pg then
 		local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
@@ -241,13 +279,16 @@ local function stepSpeedButton()
 			if obj:IsA("GuiButton") and obj.Visible and (not ownGui or not obj:IsDescendantOf(ownGui)) then
 				local pos = obj.AbsolutePosition
 				local size = obj.AbsoluteSize
-				if pos.X < 220 and size.X >= 18 and size.Y >= 18 then
+				if pos.X < 140 and size.X >= 16 and size.Y >= 16 then
 					local lowName = string.lower(obj.Name)
-					if string.find(lowName, "speed", 1, true)
-						or string.find(lowName, "2x", 1, true)
-						or string.find(lowName, "1x", 1, true)
-						or string.find(lowName, "turbo", 1, true)
-						or string.find(lowName, "fast", 1, true) then
+					if not string.find(lowName, "pause", 1, true)
+						and not string.find(lowName, "tạm dừng", 1, true)
+						and (string.find(lowName, "speed", 1, true)
+							or string.find(lowName, "2x", 1, true)
+							or string.find(lowName, "1x", 1, true)
+							or string.find(lowName, "turbo", 1, true)
+							or string.find(lowName, "fast", 1, true)
+							or string.find(lowName, "rate", 1, true)) then
 						return clickGuiButton(obj)
 					end
 				end
@@ -288,6 +329,22 @@ local function triggerSkipWave()
 	return false
 end
 
+local function triggerClickToStart()
+	local btn = findGameButton({ "click to start", "clicktostart", "start" })
+	if btn then
+		return clickGuiButton(btn)
+	end
+	return false
+end
+
+local function triggerReplay()
+	local btn = findGameButton({ "replay", "play again", "chơi lại" })
+	if btn then
+		return clickGuiButton(btn)
+	end
+	return false
+end
+
 local function getGroupedUnits()
 	local groups = {}
 	local indexByName = {}
@@ -298,7 +355,7 @@ local function getGroupedUnits()
 			table.insert(groups, { unitName = name, items = { entry } })
 			indexByName[name] = #groups
 			if not autoGroupLoops[name] then
-				autoGroupLoops[name] = { enabled = false, interval = 5 }
+				autoGroupLoops[name] = { enabled = false, interval = 5, wasAutoEnabled = false }
 			end
 		else
 			table.insert(groups[posIdx].items, entry)
@@ -316,7 +373,7 @@ local function removeGroupByName(unitName)
 	end
 	presets = kept
 	autoGroupLoops[unitName] = nil
-	savePresets()
+	saveAllData()
 end
 
 local function sendPresetRemote(entry)
@@ -353,16 +410,29 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 315, 0, 380)
-mainFrame.Position = UDim2.new(0, 12, 0.5, -190)
+mainFrame.Size = UDim2.new(0, 315, 0, 416)
+mainFrame.Position = UDim2.new(0, 12, 0.5, -208)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
 mainFrame.Draggable = true
 mainFrame.Parent = gui
 
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.new(0, 88, 0, 30)
+miniBtn.Position = UDim2.new(0, 12, 0.5, -15)
+miniBtn.BackgroundColor3 = Color3.fromRGB(30, 34, 46)
+miniBtn.TextColor3 = Color3.fromRGB(160, 220, 255)
+miniBtn.TextSize = 12
+miniBtn.Font = Enum.Font.GothamBold
+miniBtn.Text = "Skibi (+)"
+miniBtn.Visible = false
+miniBtn.Active = true
+miniBtn.Draggable = true
+miniBtn.Parent = gui
+
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -16, 0, 22)
+title.Size = UDim2.new(1, -44, 0, 22)
 title.Position = UDim2.new(0, 8, 0, 6)
 title.BackgroundTransparency = 1
 title.TextColor3 = Color3.fromRGB(160, 220, 255)
@@ -372,6 +442,17 @@ title.TextXAlignment = Enum.TextXAlignment.Left
 title.Text = "Skibi Auto + Nhóm"
 title.Parent = mainFrame
 
+local collapseBtn = Instance.new("TextButton")
+collapseBtn.Size = UDim2.new(0, 26, 0, 22)
+collapseBtn.Position = UDim2.new(1, -34, 0, 6)
+collapseBtn.BackgroundColor3 = Color3.fromRGB(55, 62, 78)
+collapseBtn.TextColor3 = Color3.new(1, 1, 1)
+collapseBtn.TextSize = 13
+collapseBtn.Font = Enum.Font.GothamBold
+collapseBtn.Text = "-"
+collapseBtn.Parent = mainFrame
+
+-- Hàng 1: Ghi & Xóa tất cả
 local recBtn = Instance.new("TextButton")
 recBtn.Size = UDim2.new(0.58, -10, 0, 28)
 recBtn.Position = UDim2.new(0, 8, 0, 32)
@@ -392,25 +473,25 @@ clearBtn.Font = Enum.Font.GothamBold
 clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
--- Hàng 2: Auto x2 (Đỏ) | Skip Wave bấm 1 phát (Xanh lá) | Up Tất Cả (Vàng)
+-- Hàng 2: Auto x2 | Auto Skip | Up Tất Cả
 local speedBtn = Instance.new("TextButton")
 speedBtn.Size = UDim2.new(0.32, -8, 0, 28)
 speedBtn.Position = UDim2.new(0, 8, 0, 66)
-speedBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 55)
+speedBtn.BackgroundColor3 = autoSpeed2x and Color3.fromRGB(215, 50, 60) or Color3.fromRGB(160, 45, 55)
 speedBtn.TextColor3 = Color3.new(1, 1, 1)
 speedBtn.TextSize = 11
 speedBtn.Font = Enum.Font.GothamBold
-speedBtn.Text = "Auto x2: TẮT"
+speedBtn.Text = autoSpeed2x and "Auto x2: BẬT" or "Auto x2: TẮT"
 speedBtn.Parent = mainFrame
 
 local skipBtn = Instance.new("TextButton")
 skipBtn.Size = UDim2.new(0.34, -6, 0, 28)
 skipBtn.Position = UDim2.new(0.33, 0, 0, 66)
-skipBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 75)
+skipBtn.BackgroundColor3 = autoSkipWave and Color3.fromRGB(35, 175, 85) or Color3.fromRGB(45, 145, 75)
 skipBtn.TextColor3 = Color3.new(1, 1, 1)
 skipBtn.TextSize = 11
 skipBtn.Font = Enum.Font.GothamBold
-skipBtn.Text = "Skip Wave"
+skipBtn.Text = autoSkipWave and "Auto Skip: BẬT" or "Auto Skip: TẮT"
 skipBtn.Parent = mainFrame
 
 local upAllNowBtn = Instance.new("TextButton")
@@ -423,10 +504,31 @@ upAllNowBtn.Font = Enum.Font.GothamBold
 upAllNowBtn.Text = "Up Tất Cả"
 upAllNowBtn.Parent = mainFrame
 
--- Hàng 3: Auto nâng cấp tất cả theo số giây tùy chỉnh
+-- Hàng 3: Click To Start bật/tắt & Replay bật/tắt
+local clickStartBtn = Instance.new("TextButton")
+clickStartBtn.Size = UDim2.new(0.5, -10, 0, 28)
+clickStartBtn.Position = UDim2.new(0, 8, 0, 100)
+clickStartBtn.BackgroundColor3 = autoClickStart and Color3.fromRGB(45, 150, 130) or Color3.fromRGB(46, 56, 74)
+clickStartBtn.TextColor3 = Color3.new(1, 1, 1)
+clickStartBtn.TextSize = 11
+clickStartBtn.Font = Enum.Font.GothamBold
+clickStartBtn.Text = autoClickStart and "Click Start: BẬT" or "Click Start: TẮT"
+clickStartBtn.Parent = mainFrame
+
+local replayToggleBtn = Instance.new("TextButton")
+replayToggleBtn.Size = UDim2.new(0.5, -10, 0, 28)
+replayToggleBtn.Position = UDim2.new(0.5, 2, 0, 100)
+replayToggleBtn.BackgroundColor3 = autoReplay and Color3.fromRGB(42, 125, 195) or Color3.fromRGB(46, 56, 74)
+replayToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+replayToggleBtn.TextSize = 11
+replayToggleBtn.Font = Enum.Font.GothamBold
+replayToggleBtn.Text = autoReplay and "Auto Replay: BẬT" or "Auto Replay: TẮT"
+replayToggleBtn.Parent = mainFrame
+
+-- Hàng 4: Auto nâng cấp tất cả theo số giây tùy chỉnh
 local autoUpSecBox = Instance.new("TextBox")
 autoUpSecBox.Size = UDim2.new(0.26, -8, 0, 28)
-autoUpSecBox.Position = UDim2.new(0, 8, 0, 100)
+autoUpSecBox.Position = UDim2.new(0, 8, 0, 134)
 autoUpSecBox.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
 autoUpSecBox.TextColor3 = Color3.new(1, 1, 1)
 autoUpSecBox.TextSize = 12
@@ -437,17 +539,17 @@ autoUpSecBox.Parent = mainFrame
 
 local autoUpToggleBtn = Instance.new("TextButton")
 autoUpToggleBtn.Size = UDim2.new(0.74, -10, 0, 28)
-autoUpToggleBtn.Position = UDim2.new(0.26, 2, 0, 100)
-autoUpToggleBtn.BackgroundColor3 = Color3.fromRGB(165, 125, 20)
+autoUpToggleBtn.Position = UDim2.new(0.26, 2, 0, 134)
+autoUpToggleBtn.BackgroundColor3 = autoUpgradeAll and Color3.fromRGB(45, 155, 95) or Color3.fromRGB(165, 125, 20)
 autoUpToggleBtn.TextColor3 = Color3.new(1, 1, 1)
 autoUpToggleBtn.TextSize = 12
 autoUpToggleBtn.Font = Enum.Font.GothamBold
-autoUpToggleBtn.Text = "Auto Nâng Cấp Tất Cả: TẮT"
+autoUpToggleBtn.Text = autoUpgradeAll and ("Auto Nâng Cấp Tất Cả: BẬT (" .. upgradeInterval .. "s)") or "Auto Nâng Cấp Tất Cả: TẮT"
 autoUpToggleBtn.Parent = mainFrame
 
 local listScroll = Instance.new("ScrollingFrame")
-listScroll.Size = UDim2.new(1, -16, 1, -142)
-listScroll.Position = UDim2.new(0, 8, 0, 134)
+listScroll.Size = UDim2.new(1, -16, 1, -176)
+listScroll.Position = UDim2.new(0, 8, 0, 168)
 listScroll.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
 listScroll.BorderSizePixel = 0
 listScroll.ScrollBarThickness = 4
@@ -460,7 +562,20 @@ uiList.Parent = listScroll
 
 local groupAutoButtons = {}
 
--- Đặt thẳng các vị trí còn trống trong nhóm (không chặn tiền)
+local function setMinimized(state)
+	isMinimized = state
+	mainFrame.Visible = not isMinimized
+	miniBtn.Visible = isMinimized
+end
+
+collapseBtn.MouseButton1Click:Connect(function()
+	setMinimized(true)
+end)
+
+miniBtn.MouseButton1Click:Connect(function()
+	setMinimized(false)
+end)
+
 local function runGroupSmart(group, btnTextTarget)
 	local total = #group.items
 	local occupiedCount = 0
@@ -532,7 +647,7 @@ local function rebuildList()
 
 		local autoGroupBtn = Instance.new("TextButton")
 		autoGroupBtn.Size = UDim2.new(0.24, -2, 1, 0)
-		autoGroupBtn.Position = UDim2.new(0.62, 2, 0, 0)
+		autoGroupBtn.Position = UDDim2.new(0.62, 2, 0, 0)
 		autoGroupBtn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
 		autoGroupBtn.TextColor3 = Color3.new(1, 1, 1)
 		autoGroupBtn.TextSize = 11
@@ -572,6 +687,7 @@ local function rebuildList()
 				cfg.interval = num
 			end
 			cfg.enabled = not cfg.enabled
+			cfg.wasAutoEnabled = cfg.enabled
 			autoGroupBtn.Text = cfg.enabled and "Auto: ON" or "Auto: OFF"
 			autoGroupBtn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
 		end)
@@ -585,6 +701,19 @@ local function rebuildList()
 	listScroll.CanvasSize = UDim2.new(0, 0, 0, #groups * 44)
 end
 
+local function resetGroupsForNewMatch()
+	for unitName, cfg in pairs(autoGroupLoops) do
+		if cfg and cfg.wasAutoEnabled then
+			cfg.enabled = true
+			local btn = groupAutoButtons[unitName]
+			if btn then
+				btn.Text = "Auto: ON"
+				btn.BackgroundColor3 = Color3.fromRGB(210, 130, 30)
+			end
+		end
+	end
+end
+
 recBtn.MouseButton1Click:Connect(function()
 	isRecording = not isRecording
 	recBtn.Text = isRecording and "Ghi đơn vị: BẬT" or "Ghi đơn vị: TẮT"
@@ -594,7 +723,7 @@ end)
 clearBtn.MouseButton1Click:Connect(function()
 	presets = {}
 	autoGroupLoops = {}
-	savePresets()
+	saveAllData()
 	rebuildList()
 end)
 
@@ -602,14 +731,40 @@ speedBtn.MouseButton1Click:Connect(function()
 	autoSpeed2x = not autoSpeed2x
 	speedBtn.Text = autoSpeed2x and "Auto x2: BẬT" or "Auto x2: TẮT"
 	speedBtn.BackgroundColor3 = autoSpeed2x and Color3.fromRGB(215, 50, 60) or Color3.fromRGB(160, 45, 55)
+	saveAllData()
 	if autoSpeed2x then
 		stepSpeedButton()
 	end
 end)
 
--- Bấm 1 phát là skip wave luôn, không cần bật tắt
 skipBtn.MouseButton1Click:Connect(function()
-	triggerSkipWave()
+	autoSkipWave = not autoSkipWave
+	skipBtn.Text = autoSkipWave and "Auto Skip: BẬT" or "Auto Skip: TẮT"
+	skipBtn.BackgroundColor3 = autoSkipWave and Color3.fromRGB(35, 175, 85) or Color3.fromRGB(45, 145, 75)
+	saveAllData()
+	if autoSkipWave then
+		triggerSkipWave()
+	end
+end)
+
+clickStartBtn.MouseButton1Click:Connect(function()
+	autoClickStart = not autoClickStart
+	clickStartBtn.Text = autoClickStart and "Click Start: BẬT" or "Click Start: TẮT"
+	clickStartBtn.BackgroundColor3 = autoClickStart and Color3.fromRGB(45, 150, 130) or Color3.fromRGB(46, 56, 74)
+	saveAllData()
+	if autoClickStart then
+		triggerClickToStart()
+	end
+end)
+
+replayToggleBtn.MouseButton1Click:Connect(function()
+	autoReplay = not autoReplay
+	replayToggleBtn.Text = autoReplay and "Auto Replay: BẬT" or "Auto Replay: TẮT"
+	replayToggleBtn.BackgroundColor3 = autoReplay and Color3.fromRGB(42, 125, 195) or Color3.fromRGB(46, 56, 74)
+	saveAllData()
+	if autoReplay then
+		triggerReplay()
+	end
 end)
 
 upAllNowBtn.MouseButton1Click:Connect(function()
@@ -620,6 +775,7 @@ autoUpSecBox.FocusLost:Connect(function()
 	local num = tonumber(autoUpSecBox.Text)
 	if num and num >= 0.5 then
 		upgradeInterval = num
+		saveAllData()
 	else
 		autoUpSecBox.Text = tostring(upgradeInterval)
 	end
@@ -633,14 +789,50 @@ autoUpToggleBtn.MouseButton1Click:Connect(function()
 	autoUpgradeAll = not autoUpgradeAll
 	autoUpToggleBtn.Text = autoUpgradeAll and ("Auto Nâng Cấp Tất Cả: BẬT (" .. upgradeInterval .. "s)") or "Auto Nâng Cấp Tất Cả: TẮT"
 	autoUpToggleBtn.BackgroundColor3 = autoUpgradeAll and Color3.fromRGB(45, 155, 95) or Color3.fromRGB(165, 125, 20)
+	saveAllData()
 end)
 
--- Vòng lặp Auto tốc độ (bấm mỗi 2s khi bật Auto x2)
+-- Vòng lặp Auto Click To Start
+task.spawn(function()
+	while true do
+		task.wait(1.5)
+		if autoClickStart then
+			if triggerClickToStart() then
+				resetGroupsForNewMatch()
+			end
+		end
+	end
+end)
+
+-- Vòng lặp Auto Replay khi hết trận
+task.spawn(function()
+	while true do
+		task.wait(2.0)
+		if autoReplay then
+			if triggerReplay() then
+				task.wait(2.5)
+				resetGroupsForNewMatch()
+			end
+		end
+	end
+end)
+
+-- Vòng lặp Auto tốc độ
 task.spawn(function()
 	while true do
 		task.wait(2.0)
 		if autoSpeed2x then
 			stepSpeedButton()
+		end
+	end
+end)
+
+-- Vòng lặp Auto Skip Wave
+task.spawn(function()
+	while true do
+		task.wait(1.5)
+		if autoSkipWave then
+			triggerSkipWave()
 		end
 	end
 end)
@@ -724,7 +916,7 @@ oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 						posLabel = string.format("%d, %d", posX, posZ),
 						argsData = serialized
 					})
-					savePresets()
+					saveAllData()
 					task.defer(rebuildList)
 				end
 			end
