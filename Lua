@@ -353,27 +353,28 @@ local function getWaveNumber()
 				return tonumber(w)
 			end
 		end
+	local function isClickableObj(obj)
+	return obj and obj.Visible and (obj:IsA("GuiButton") or obj:IsA("ImageButton") or obj:IsA("TextButton"))
+end
+
+local function findGameButtonEx(keywords)
+	local pg = player:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
+
+	for _, obj in ipairs(pg:GetDescendants()) do
+		if isClickableObj(obj) and (not ownGui or not obj:IsDescendantOf(ownGui)) then
+			local fullTxt = getButtonText(obj)
+			if containsAny(obj.Name, keywords) or containsAny(fullTxt, keywords) then
+				return obj
+			end
+		end
 	end
 	return nil
 end
 
-local function pressSpeedButton()
-	local btn = getSpeedButton()
-	if not btn then return false end
-	if btn:IsA("ImageButton") or btn:IsA("TextButton") then
-		if type(firesignal) == "function" then
-			local ok = pcall(function()
-				firesignal(btn.MouseButton1Click)
-			end)
-			if ok then return true end
-		end
-		return clickGuiButton(btn)
-	end
-	return false
-end
-
 local function triggerUpgradeAll()
-	local btn = findGameButton({ "nâng cấp tất cả", "upgrade all", "upgradeall" })
+	local btn = findGameButtonEx({ "upgrade all", "upgradeall", "nâng cấp tất cả", "up all" })
 	if btn and clickGuiButton(btn) then
 		return true
 	end
@@ -395,6 +396,13 @@ local function triggerUpgradeAll()
 end
 
 local function triggerSkipWave()
+	local btn = findGameButtonEx({ "auto skip wave", "autoskipwave", "skip wave", "skipwave", "bỏ qua đợt sóng", "skip" })
+	if btn then
+		return clickGuiButton(btn)
+	end
+	return false
+end
+
 	local btn = findGameButton({ "bỏ qua đợt sóng", "skip wave", "skipwave", "bỏ qua", "skip" })
 	if btn then
 		return clickGuiButton(btn)
