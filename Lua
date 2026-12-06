@@ -835,27 +835,6 @@ local function resetForNewMatch()
 			local btn = groupAutoButtons[unitName]
 			if btn then
 				btn.Text = "Auto: ON"
-				btn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
-			saveAllData()
-		end)
-
-		delBtn.MouseButton1Click:Connect(function()
-			removeGroupByName(gName)
-			rebuildList()
-		end)
-	end
-
-	listScroll.CanvasSize = UDim2.new(0, 0, 0, #groups * 42)
-end
-
-local function resetForNewMatch()
-	needReapplySpeed = true
-	for unitName, cfg in pairs(autoGroupLoops) do
-		if cfg and cfg.wasAutoEnabled then
-			cfg.enabled = true
-			local btn = groupAutoButtons[unitName]
-			if btn then
-				btn.Text = "Auto: ON"
 				btn.BackgroundColor3 = Color3.fromRGB(210, 130, 30)
 			end
 		end
