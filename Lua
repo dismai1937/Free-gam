@@ -7,6 +7,26 @@ local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
 local SAVE_FILE = "skibi_defense_loadout_" .. tostring(game.PlaceId) .. ".json"
 
+local function safeCClosure(fn)
+	if type(newcclosure) == "function" then
+		local ok, wrapped = pcall(newcclosure, fn)
+		if ok and type(wrapped) == "function" then
+			return wrapped
+		end
+	end
+	return fn
+end
+
+local function isCallerFromScript()
+	if type(checkcaller) == "function" then
+		local ok, res = pcall(checkcaller)
+		if ok then
+			return res
+		end
+	end
+	return false
+end
+
 -- Anti-AFK tự chạy ngầm chống văng game khi treo máy 20 phút
 player.Idled:Connect(function()
 	pcall(function()
@@ -31,7 +51,7 @@ local upgradeInterval = 3
 local needReapplySpeed = true
 local lastWaveNumber = nil
 
-local autoGroupLoops = {} -- [unitName] = { enabled = bool, interval = number, wasAutoEnabled = bool }
+local autoGroupLoops = {}
 local capturedUpgradeRemote = nil
 local capturedUpgradeArgs = nil
 
@@ -134,7 +154,7 @@ local function isDuplicatePreset(unitName, x, z)
 end
 
 local function saveAllData()
-	if not writefile then return end
+	if type(writefile) ~= "function" then return end
 	local savedGroups = {}
 	for unitName, cfg in pairs(autoGroupLoops) do
 		if type(cfg) == "table" then
@@ -161,7 +181,7 @@ local function saveAllData()
 end
 
 local function loadAllData()
-	if not (isfile and readfile) then return end
+	if not (type(isfile) == "function" and type(readfile) == "function") then return end
 	local okExists, exists = pcall(isfile, SAVE_FILE)
 	if not okExists or not exists then return end
 	local okRead, raw = pcall(readfile, SAVE_FILE)
@@ -269,13 +289,13 @@ local function clickGuiButton(btn)
 	if not btn or not btn:IsA("GuiButton") then return false end
 	local fired = false
 	pcall(function()
-		if firesignal then
+		if type(firesignal) == "function" then
 			firesignal(btn.MouseButton1Click)
 			fired = true
 		end
 	end)
 	pcall(function()
-		if getconnections then
+		if type(getconnections) == "function" then
 			for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do
 				conn:Fire()
 				fired = true
@@ -299,7 +319,6 @@ local function clickGuiButton(btn)
 	return fired
 end
 
--- Hệ thống SpeedButton chuẩn (dùng firesignal + tự nhận biết ván mới / 1x)
 local function getSpeedButton()
 	local pg = player:FindFirstChild("PlayerGui")
 	if not pg then return nil end
@@ -342,7 +361,7 @@ local function pressSpeedButton()
 	local btn = getSpeedButton()
 	if not btn then return false end
 	if btn:IsA("ImageButton") or btn:IsA("TextButton") then
-		if firesignal then
+		if type(firesignal) == "function" then
 			local ok = pcall(function()
 				firesignal(btn.MouseButton1Click)
 			end)
@@ -465,7 +484,6 @@ local function sendPresetRemote(entry)
 	return ok
 end
 
--- Giao diện chính
 local gui = Instance.new("ScreenGui")
 gui.Name = "SkibiDefenseLoadout"
 gui.ResetOnSpawn = false
@@ -493,7 +511,6 @@ miniBtn.Active = true
 miniBtn.Draggable = true
 miniBtn.Parent = gui
 
--- Nút bấm tròn mở lại menu sau khi bấm nút tròn tắt menu
 local reopenCircleBtn = Instance.new("TextButton")
 reopenCircleBtn.Size = UDim2.new(0, 38, 0, 38)
 reopenCircleBtn.Position = UDim2.new(0, 10, 0.25, 0)
@@ -529,7 +546,6 @@ collapseBtn.Font = Enum.Font.GothamBold
 collapseBtn.Text = "-"
 collapseBtn.Parent = mainFrame
 
--- Nút bấm tròn tắt menu ở góc trên bên phải
 local closeCircleBtn = Instance.new("TextButton")
 closeCircleBtn.Size = UDim2.new(0, 24, 0, 24)
 closeCircleBtn.Position = UDim2.new(1, -32, 0, 6)
@@ -541,7 +557,6 @@ closeCircleBtn.Text = "✕"
 closeCircleBtn.Parent = mainFrame
 makeCircle(closeCircleBtn)
 
--- Hàng 1: Ghi & Xóa tất cả
 local recBtn = Instance.new("TextButton")
 recBtn.Size = UDim2.new(0.58, -10, 0, 28)
 recBtn.Position = UDim2.new(0, 8, 0, 34)
@@ -562,7 +577,6 @@ clearBtn.Font = Enum.Font.GothamBold
 clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
--- Hàng 2: Click Start | Auto Skip | Auto x2
 local clickStartBtn = Instance.new("TextButton")
 clickStartBtn.Size = UDim2.new(0.34, -8, 0, 28)
 clickStartBtn.Position = UDim2.new(0, 8, 0, 68)
@@ -593,7 +607,6 @@ speedBtn.Font = Enum.Font.GothamBold
 speedBtn.Text = "Auto x2: TẮT"
 speedBtn.Parent = mainFrame
 
--- Hàng 3: Auto Replay & Up Tất Cả
 local replayToggleBtn = Instance.new("TextButton")
 replayToggleBtn.Size = UDim2.new(0.64, -10, 0, 28)
 replayToggleBtn.Position = UDim2.new(0, 8, 0, 102)
@@ -614,7 +627,6 @@ upAllNowBtn.Font = Enum.Font.GothamBold
 upAllNowBtn.Text = "Up Tất Cả"
 upAllNowBtn.Parent = mainFrame
 
--- Hàng 4: Auto nâng cấp tất cả theo số giây tùy chỉnh
 local autoUpSecBox = Instance.new("TextBox")
 autoUpSecBox.Size = UDim2.new(0.22, -8, 0, 28)
 autoUpSecBox.Position = UDim2.new(0, 8, 0, 136)
@@ -671,10 +683,10 @@ local function setMenuClosed(state)
 end
 
 collapseBtn.MouseButton1Click:Connect(function()
-	setMinimized(true)
+ setMinimized(true)
 end)
 
-miniBtn.MouseButton1Click:ConnminiBtn.MouseButton1Click:Connect(function()
+miniBtn.MouseButton1Click:Connect(function()
 	setMinimized(false)
 end)
 
@@ -721,7 +733,7 @@ local function rebuildList()
 	end
 
 	local groups = getGroupedUnits()
-	title.Text = string.format("Skibi (%d nhóm | %d ô) | AFK: ON", #groups, #presets)
+    title.Text = string.format("Skibi (%d nhóm | %d ô) | AFK: ON", #groups, #presets)
 
 	for _, group in ipairs(groups) do
 		local gName = group.unitName
@@ -803,6 +815,27 @@ local function rebuildList()
 			cfg.wasAutoEnabled = cfg.enabled
 			autoGroupBtn.Text = cfg.enabled and "Auto: ON" or "Auto: OFF"
 			autoGroupBtn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
+			saveAllData()
+		end)
+
+		delBtn.MouseButton1Click:Connect(function()
+			removeGroupByName(gName)
+			rebuildList()
+		end)
+	end
+
+	listScroll.CanvasSize = UDim2.new(0, 0, 0, #groups * 42)
+end
+
+local function resetForNewMatch()
+	needReapplySpeed = true
+	for unitName, cfg in pairs(autoGroupLoops) do
+		if cfg and cfg.wasAutoEnabled then
+			cfg.enabled = true
+			local btn = groupAutoButtons[unitName]
+			if btn then
+				btn.Text = "Auto: ON"
+				btn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
 			saveAllData()
 		end)
 
@@ -945,7 +978,6 @@ autoUpToggleBtn.MouseButton1Click:Connect(function()
 	saveAllData()
 end)
 
--- Vòng lặp Click To Start
 task.spawn(function()
 	while true do
 		task.wait(1.5)
@@ -957,7 +989,6 @@ task.spawn(function()
 	end
 end)
 
--- Vòng lặp Auto Replay
 task.spawn(function()
 	while true do
 		task.wait(2.0)
@@ -970,7 +1001,6 @@ task.spawn(function()
 	end
 end)
 
--- Vòng lặp giữ tốc độ speedButton qua từng trận / replay / reset về 1x
 task.spawn(function()
 	while true do
 		task.wait(2.5)
@@ -993,7 +1023,6 @@ task.spawn(function()
 	end
 end)
 
--- Vòng lặp Auto Skip Wave
 task.spawn(function()
 	while true do
 		task.wait(1.5)
@@ -1003,7 +1032,6 @@ task.spawn(function()
 	end
 end)
 
--- Vòng lặp Auto Nâng Cấp Tất Cả
 task.spawn(function()
 	while true do
 		local waitSec = math.max(0.5, tonumber(upgradeInterval) or 3)
@@ -1014,7 +1042,6 @@ task.spawn(function()
 	end
 end)
 
--- Vòng lặp Auto đặt từng nhóm unit
 task.spawn(function()
 	local timers = {}
 	while true do
@@ -1047,51 +1074,54 @@ task.spawn(function()
 	end
 end)
 
--- Bắt Remote đặt unit và nâng cấp tất cả
-local oldNamecall
-oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-	local method = getnamecallmethod()
-	local args = { ... }
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+	pcall(function()
+		local oldNamecall
+		oldNamecall = hookmetamethod(game, "__namecall", safeCClosure(function(self, ...)
+			local method = getnamecallmethod()
+			local args = { ... }
 
-	if not isScriptFiring and not checkcaller() and (method == "FireServer" or method == "InvokeServer") then
-		if containsAny(self.Name, UPGRADE_KEYWORDS) then
-			capturedUpgradeRemote = self
-			capturedUpgradeArgs = args
-		end
+			if not isScriptFiring and not isCallerFromScript() and (method == "FireServer" or method == "InvokeServer") then
+				if containsAny(self.Name, UPGRADE_KEYWORDS) then
+					capturedUpgradeRemote = self
+					capturedUpgradeArgs = args
+				end
 
-		if isRecording and not containsAny(self.Name, IGNORED_KEYWORDS) then
-			local posX, posZ = nil, nil
-			for _, v in ipairs(args) do
-				if typeof(v) == "CFrame" then
-					posX, posZ = math.floor(v.X), math.floor(v.Z)
-					break
-				elseif typeof(v) == "Vector3" then
-					posX, posZ = math.floor(v.X), math.floor(v.Z)
-					break
+				if isRecording and not containsAny(self.Name, IGNORED_KEYWORDS) then
+					local posX, posZ = nil, nil
+					for _, v in ipairs(args) do
+						if typeof(v) == "CFrame" then
+							posX, posZ = math.floor(v.X), math.floor(v.Z)
+							break
+						elseif typeof(v) == "Vector3" then
+							posX, posZ = math.floor(v.X), math.floor(v.Z)
+							break
+						end
+					end
+
+					if posX and posZ then
+						local serialized, unitName = serializeArgs(args)
+						if not isDuplicatePreset(unitName, posX, posZ) then
+							table.insert(presets, {
+								unitName = unitName,
+								remoteName = self.Name,
+								remotePath = getInstancePath(self),
+								x = posX,
+								z = posZ,
+								posLabel = string.format("%d, %d", posX, posZ),
+								argsData = serialized
+							})
+							saveAllData()
+							task.defer(rebuildList)
+						end
+					end
 				end
 			end
 
-			if posX and posZ then
-				local serialized, unitName = serializeArgs(args)
-				if not isDuplicatePreset(unitName, posX, posZ) then
-					table.insert(presets, {
-						unitName = unitName,
-						remoteName = self.Name,
-						remotePath = getInstancePath(self),
-						x = posX,
-						z = posZ,
-						posLabel = string.format("%d, %d", posX, posZ),
-						argsData = serialized
-					})
-					saveAllData()
-					task.defer(rebuildList)
-				end
-			end
-		end
-	end
-
-	return oldNamecall(self, ...)
-end))
+			return oldNamecall(self, ...)
+		end))
+	end)
+end
 
 rebuildList()
 syncLoadedUI()
