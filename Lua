@@ -27,7 +27,6 @@ local function isCallerFromScript()
 	return false
 end
 
--- Anti-AFK tự chạy ngầm chống văng game khi treo máy 20 phút
 player.Idled:Connect(function()
 	pcall(function()
 		VirtualUser:CaptureController()
@@ -61,7 +60,7 @@ local IGNORED_KEYWORDS = {
 }
 
 local UPGRADE_KEYWORDS = {
-	"upgrade", "nâng cấp", "up all", "nâng cấp tất cả"
+	"upgrade", "upgradeall", "upgrade all", "nâng cấp", "up all", "nâng cấp tất cả"
 }
 
 local function makeCircle(guiObj)
@@ -261,13 +260,17 @@ local function getButtonText(btn)
 	return table.concat(texts, " ")
 end
 
-local function findGameButton(keywords)
+local function isClickableObj(obj)
+	return obj and obj.Visible and (obj:IsA("GuiButton") or obj:IsA("ImageButton") or obj:IsA("TextButton"))
+end
+
+local function findGameButtonEx(keywords)
 	local pg = player:FindFirstChild("PlayerGui")
 	if not pg then return nil end
 	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
 
 	for _, obj in ipairs(pg:GetDescendants()) do
-		if obj:IsA("GuiButton") and obj.Visible and (not ownGui or not obj:IsDescendantOf(ownGui)) then
+		if isClickableObj(obj) and (not ownGui or not obj:IsDescendantOf(ownGui)) then
 			local fullTxt = getButtonText(obj)
 			if containsAny(obj.Name, keywords) or containsAny(fullTxt, keywords) then
 				return obj
@@ -353,24 +356,23 @@ local function getWaveNumber()
 				return tonumber(w)
 			end
 		end
-	local function isClickableObj(obj)
-	return obj and obj.Visible and (obj:IsA("GuiButton") or obj:IsA("ImageButton") or obj:IsA("TextButton"))
-end
-
-local function findGameButtonEx(keywords)
-	local pg = player:FindFirstChild("PlayerGui")
-	if not pg then return nil end
-	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
-
-	for _, obj in ipairs(pg:GetDescendants()) do
-		if isClickableObj(obj) and (not ownGui or not obj:IsDescendantOf(ownGui)) then
-			local fullTxt = getButtonText(obj)
-			if containsAny(obj.Name, keywords) or containsAny(fullTxt, keywords) then
-				return obj
-			end
-		end
 	end
 	return nil
+end
+
+local function pressSpeedButton()
+	local btn = getSpeedButton()
+	if not btn then return false end
+	if btn:IsA("ImageButton") or btn:IsA("TextButton") then
+		if type(firesignal) == "function" then
+			local ok = pcall(function()
+				firesignal(btn.MouseButton1Click)
+			end)
+			if ok then return true end
+		end
+		return clickGuiButton(btn)
+	end
+	return false
 end
 
 local function triggerUpgradeAll()
@@ -403,15 +405,8 @@ local function triggerSkipWave()
 	return false
 end
 
-	local btn = findGameButton({ "bỏ qua đợt sóng", "skip wave", "skipwave", "bỏ qua", "skip" })
-	if btn then
-		return clickGuiButton(btn)
-	end
-	return false
-end
-
 local function triggerClickToStart()
-	local btn = findGameButton({ "click to start", "clicktostart", "start" })
+	local btn = findGameButtonEx({ "click to start", "clicktostart", "start" })
 	if btn then
 		return clickGuiButton(btn)
 	end
@@ -419,7 +414,7 @@ local function triggerClickToStart()
 end
 
 local function triggerReplay()
-	local btn = findGameButton({ "replay", "play again", "chơi lại" })
+	local btn = findGameButtonEx({ "replay", "play again", "chơi lại" })
 	if btn then
 		return clickGuiButton(btn)
 	end
@@ -684,6 +679,9 @@ local function setMenuClosed(state)
 	if isClosed then
 		mainFrame.Visible = false
 		miniBtn.Visible = false
+        	if isClosed then
+		mainFrame.Visible = false
+		miniBtn.Visible = false
 	else
 		mainFrame.Visible = not isMinimized
 		miniBtn.Visible = isMinimized
@@ -691,7 +689,7 @@ local function setMenuClosed(state)
 end
 
 collapseBtn.MouseButton1Click:Connect(function()
- setMinimized(true)
+	setMinimized(true)
 end)
 
 miniBtn.MouseButton1Click:Connect(function()
@@ -741,7 +739,7 @@ local function rebuildList()
 	end
 
 	local groups = getGroupedUnits()
-    title.Text = string.format("Skibi (%d nhóm | %d ô) | AFK: ON", #groups, #presets)
+	title.Text = string.format("Skibi (%d nhóm | %d ô) | AFK: ON", #groups, #presets)
 
 	for _, group in ipairs(groups) do
 		local gName = group.unitName
