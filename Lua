@@ -679,9 +679,6 @@ local function setMenuClosed(state)
 	if isClosed then
 		mainFrame.Visible = false
 		miniBtn.Visible = false
-        	if isClosed then
-		mainFrame.Visible = false
-		miniBtn.Visible = false
 	else
 		mainFrame.Visible = not isMinimized
 		miniBtn.Visible = isMinimized
