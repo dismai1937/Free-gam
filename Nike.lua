@@ -428,8 +428,61 @@ local function triggerUpgradeAll()
 	return false
 end
 
+local function resolveClickableAncestor(obj)
+	local cur = obj
+	while cur and cur ~= game do
+		if cur:IsA("GuiButton") and isButtonActionable(cur) then
+			return cur
+		end
+		cur = cur.Parent
+	end
+	return nil
+end
+
+local function findStartButton()
+	local pg = player:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
+	local testGui = pg:FindFirstChild("SkibiTestGui")
+
+	local startPhrases = {
+		"click to start", "clicktostart", "tap to start", "taptostart",
+		"start game", "start match", "play", "deploy", "start"
+	}
+	local blockedPhrases = {
+		"replay", "play again", "restart", "shop", "store", "settings",
+		"auto", "skip", "upgrade", "inventory", "codes", "mute"
+	}
+
+	for _, obj in ipairs(pg:GetDescendants()) do
+		if (not ownGui or not obj:IsDescendantOf(ownGui))
+			and (not testGui or not obj:IsDescendantOf(testGui)) then
+			local btn = resolveClickableAncestor(obj)
+			if btn then
+				local combined = string.lower(tostring(btn.Name) .. " " .. tostring(obj.Name) .. " " .. getButtonText(btn))
+				local blocked = false
+				for _, b in ipairs(blockedPhrases) do
+					if string.find(combined, b, 1, true) then
+						blocked = true
+						break
+					end
+				end
+				if not blocked then
+					for _, kw in ipairs(startPhrases) do
+						if string.find(combined, kw, 1, true) then
+							return btn
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
 local function triggerClickToStart()
-	local btn = findExactGameButton({ "click to start", "clicktostart", "start" }, { "replay" })
+	local btn = findStartButton()
 	if btn then
 		return clickGuiButton(btn)
 	end
