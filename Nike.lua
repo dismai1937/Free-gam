@@ -41,7 +41,6 @@ local isScriptFiring = false
 local isMinimized = false
 local isClosed = false
 local autoUpgradeAll = false
-local autoSkipWave = false
 local autoSpeed2x = false
 local autoReplay = false
 local autoClickStart = false
@@ -168,7 +167,6 @@ local function saveAllData()
 		presets = presets,
 		groupSettings = savedGroups,
 		settings = {
-			autoSkipWave = autoSkipWave,
 			autoSpeed2x = autoSpeed2x,
 			autoUpgradeAll = autoUpgradeAll,
 			autoReplay = autoReplay,
@@ -200,7 +198,6 @@ local function loadAllData()
 
 	if type(decoded.settings) == "table" then
 		local s = decoded.settings
-		if type(s.autoSkipWave) == "boolean" then autoSkipWave = s.autoSkipWave end
 		if type(s.autoSpeed2x) == "boolean" then autoSpeed2x = s.autoSpeed2x end
 		if type(s.autoUpgradeAll) == "boolean" then autoUpgradeAll = s.autoUpgradeAll end
 		if type(s.autoReplay) == "boolean" then autoReplay = s.autoReplay end
@@ -260,20 +257,49 @@ local function getButtonText(btn)
 	return table.concat(texts, " ")
 end
 
-local function isClickableObj(obj)
-	return obj and obj.Visible and (obj:IsA("GuiButton") or obj:IsA("ImageButton") or obj:IsA("TextButton"))
+local function isButtonActionable(obj)
+	if not obj or not (obj:IsA("GuiButton") or obj:IsA("ImageButton") or obj:IsA("TextButton")) then
+		return false
+	end
+	local cur = obj
+	while cur and cur ~= game do
+		if cur:IsA("ScreenGui") and not cur.Enabled then
+			return false
+		end
+		if cur:IsA("GuiObject") and not cur.Visible then
+			return false
+		end
+		cur = cur.Parent
+	end
+	return true
 end
 
-local function findGameButtonEx(keywords)
+local function findExactGameButton(exactPhrases, blockedPhrases)
 	local pg = player:FindFirstChild("PlayerGui")
 	if not pg then return nil end
 	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
+	local testGui = pg:FindFirstChild("SkibiTestGui")
 
 	for _, obj in ipairs(pg:GetDescendants()) do
-		if isClickableObj(obj) and (not ownGui or not obj:IsDescendantOf(ownGui)) then
-			local fullTxt = getButtonText(obj)
-			if containsAny(obj.Name, keywords) or containsAny(fullTxt, keywords) then
-				return obj
+		if isButtonActionable(obj)
+			and (not ownGui or not obj:IsDescendantOf(ownGui))
+			and (not testGui or not obj:IsDescendantOf(testGui)) then
+			local combined = string.lower(tostring(obj.Name) .. " " .. getButtonText(obj))
+			local isBlocked = false
+			if blockedPhrases then
+				for _, b in ipairs(blockedPhrases) do
+					if string.find(combined, string.lower(b), 1, true) then
+						isBlocked = true
+						break
+					end
+				end
+			end
+			if not isBlocked then
+				for _, kw in ipairs(exactPhrases) do
+					if string.find(combined, string.lower(kw), 1, true) then
+						return obj
+					end
+				end
 			end
 		end
 	end
@@ -376,10 +402,14 @@ local function pressSpeedButton()
 end
 
 local function triggerUpgradeAll()
-	local btn = findGameButtonEx({ "upgrade all", "upgradeall", "nâng cấp tất cả", "up all" })
+	local btn = findExactGameButton(
+		{ "upgrade all", "upgradeall", "up all", "nâng cấp tất cả" },
+		{ "skip", "wave", "auto skip" }
+	)
 	if btn and clickGuiButton(btn) then
 		return true
 	end
+
 	if capturedUpgradeRemote then
 		isScriptFiring = true
 		pcall(function()
@@ -394,19 +424,12 @@ local function triggerUpgradeAll()
 		task.defer(function() isScriptFiring = false end)
 		return true
 	end
-	return false
-end
 
-local function triggerSkipWave()
-	local btn = findGameButtonEx({ "auto skip wave", "autoskipwave", "skip wave", "skipwave", "bỏ qua đợt sóng", "skip" })
-	if btn then
-		return clickGuiButton(btn)
-	end
 	return false
 end
 
 local function triggerClickToStart()
-	local btn = findGameButtonEx({ "click to start", "clicktostart", "start" })
+	local btn = findExactGameButton({ "click to start", "clicktostart", "start" }, { "replay" })
 	if btn then
 		return clickGuiButton(btn)
 	end
@@ -414,7 +437,7 @@ local function triggerClickToStart()
 end
 
 local function triggerReplay()
-	local btn = findGameButtonEx({ "replay", "play again", "chơi lại" })
+	local btn = findExactGameButton({ "replay", "play again", "chơi lại" }, nil)
 	if btn then
 		return clickGuiButton(btn)
 	end
@@ -581,7 +604,7 @@ clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
 local clickStartBtn = Instance.new("TextButton")
-clickStartBtn.Size = UDim2.new(0.34, -8, 0, 28)
+clickStartBtn.Size = UDim2.new(0.5, -10, 0, 28)
 clickStartBtn.Position = UDim2.new(0, 8, 0, 68)
 clickStartBtn.BackgroundColor3 = Color3.fromRGB(46, 56, 74)
 clickStartBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -590,19 +613,9 @@ clickStartBtn.Font = Enum.Font.GothamBold
 clickStartBtn.Text = "Start: TẮT"
 clickStartBtn.Parent = mainFrame
 
-local skipBtn = Instance.new("TextButton")
-skipBtn.Size = UDim2.new(0.33, -6, 0, 28)
-skipBtn.Position = UDim2.new(0.34, 0, 0, 68)
-skipBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 75)
-skipBtn.TextColor3 = Color3.new(1, 1, 1)
-skipBtn.TextSize = 11
-skipBtn.Font = Enum.Font.GothamBold
-skipBtn.Text = "Skip: TẮT"
-skipBtn.Parent = mainFrame
-
 local speedBtn = Instance.new("TextButton")
-speedBtn.Size = UDim2.new(0.33, -8, 0, 28)
-speedBtn.Position = UDim2.new(0.67, 2, 0, 68)
+speedBtn.Size = UDim2.new(0.5, -8, 0, 28)
+speedBtn.Position = UDim2.new(0.5, 2, 0, 68)
 speedBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 55)
 speedBtn.TextColor3 = Color3.new(1, 1, 1)
 speedBtn.TextSize = 11
@@ -849,9 +862,6 @@ local function syncLoadedUI()
 	clickStartBtn.Text = autoClickStart and "Start: BẬT" or "Start: TẮT"
 	clickStartBtn.BackgroundColor3 = autoClickStart and Color3.fromRGB(45, 150, 130) or Color3.fromRGB(46, 56, 74)
 
-	skipBtn.Text = autoSkipWave and "Skip: BẬT" or "Skip: TẮT"
-	skipBtn.BackgroundColor3 = autoSkipWave and Color3.fromRGB(35, 175, 85) or Color3.fromRGB(45, 145, 75)
-
 	speedBtn.Text = autoSpeed2x and "Auto x2: BẬT" or "Auto x2: TẮT"
 	speedBtn.BackgroundColor3 = autoSpeed2x and Color3.fromRGB(215, 50, 60) or Color3.fromRGB(160, 45, 55)
 
@@ -897,16 +907,6 @@ speedBtn.MouseButton1Click:Connect(function()
 		if pressSpeedButton() then
 			needReapplySpeed = false
 		end
-	end
-end)
-
-skipBtn.MouseButton1Click:Connect(function()
-	autoSkipWave = not autoSkipWave
-	skipBtn.Text = autoSkipWave and "Skip: BẬT" or "Skip: TẮT"
-	skipBtn.BackgroundColor3 = autoSkipWave and Color3.fromRGB(35, 175, 85) or Color3.fromRGB(45, 145, 75)
-	saveAllData()
-	if autoSkipWave then
-		triggerSkipWave()
 	end
 end)
 
@@ -1001,15 +1001,6 @@ task.spawn(function()
 					needReapplySpeed = false
 				end
 			end
-		end
-	end
-end)
-
-task.spawn(function()
-	while true do
-		task.wait(1.5)
-		if autoSkipWave then
-			triggerSkipWave()
 		end
 	end
 end)
