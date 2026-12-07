@@ -1,6 +1,5 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 local VirtualUser = game:GetService("VirtualUser")
 local HttpService = game:GetService("HttpService")
 
@@ -43,7 +42,6 @@ local isClosed = false
 local autoUpgradeAll = false
 local autoSpeed2x = false
 local autoReplay = false
-local autoClickStart = false
 local upgradeInterval = 3
 
 local needReapplySpeed = true
@@ -170,7 +168,6 @@ local function saveAllData()
 			autoSpeed2x = autoSpeed2x,
 			autoUpgradeAll = autoUpgradeAll,
 			autoReplay = autoReplay,
-			autoClickStart = autoClickStart,
 			upgradeInterval = upgradeInterval
 		}
 	}
@@ -201,7 +198,6 @@ local function loadAllData()
 		if type(s.autoSpeed2x) == "boolean" then autoSpeed2x = s.autoSpeed2x end
 		if type(s.autoUpgradeAll) == "boolean" then autoUpgradeAll = s.autoUpgradeAll end
 		if type(s.autoReplay) == "boolean" then autoReplay = s.autoReplay end
-		if type(s.autoClickStart) == "boolean" then autoClickStart = s.autoClickStart end
 		if type(s.upgradeInterval) == "number" and s.upgradeInterval >= 0.5 then
 			upgradeInterval = s.upgradeInterval
 		end
@@ -278,12 +274,9 @@ local function findExactGameButton(exactPhrases, blockedPhrases)
 	local pg = player:FindFirstChild("PlayerGui")
 	if not pg then return nil end
 	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
-	local testGui = pg:FindFirstChild("SkibiTestGui")
 
 	for _, obj in ipairs(pg:GetDescendants()) do
-		if isButtonActionable(obj)
-			and (not ownGui or not obj:IsDescendantOf(ownGui))
-			and (not testGui or not obj:IsDescendantOf(testGui)) then
+		if isButtonActionable(obj) and (not ownGui or not obj:IsDescendantOf(ownGui)) then
 			local combined = string.lower(tostring(obj.Name) .. " " .. getButtonText(obj))
 			local isBlocked = false
 			if blockedPhrases then
@@ -306,26 +299,24 @@ local function findExactGameButton(exactPhrases, blockedPhrases)
 	return nil
 end
 
-local function tapAtScreenPos(x, y)
-	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-		task.wait(0.05)
-		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
-	end)
-end
-
-local function clickGuiButton(btn)
+local function fireGuiSignalsOnly(btn)
 	if not btn or not btn:IsA("GuiButton") then return false end
 	local fired = false
 	pcall(function()
 		if type(firesignal) == "function" then
 			firesignal(btn.MouseButton1Click)
+			firesignal(btn.MouseButton1Down)
+			firesignal(btn.Activated)
 			fired = true
 		end
 	end)
 	pcall(function()
 		if type(getconnections) == "function" then
 			for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do
+				conn:Fire()
+				fired = true
+			end
+			for _, conn in ipairs(getconnections(btn.MouseButton1Down)) do
 				conn:Fire()
 				fired = true
 			end
@@ -339,12 +330,6 @@ local function clickGuiButton(btn)
 		btn.Activated:Fire()
 		fired = true
 	end)
-	local absPos = btn.AbsolutePosition
-	local absSize = btn.AbsoluteSize
-	if absSize.X > 0 and absSize.Y > 0 then
-		tapAtScreenPos(absPos.X + absSize.X * 0.5, absPos.Y + absSize.Y * 0.5)
-		fired = true
-	end
 	return fired
 end
 
@@ -390,13 +375,7 @@ local function pressSpeedButton()
 	local btn = getSpeedButton()
 	if not btn then return false end
 	if btn:IsA("ImageButton") or btn:IsA("TextButton") then
-		if type(firesignal) == "function" then
-			local ok = pcall(function()
-				firesignal(btn.MouseButton1Click)
-			end)
-			if ok then return true end
-		end
-		return clickGuiButton(btn)
+		return fireGuiSignalsOnly(btn)
 	end
 	return false
 end
@@ -406,7 +385,7 @@ local function triggerUpgradeAll()
 		{ "upgrade all", "upgradeall", "up all", "nâng cấp tất cả" },
 		{ "skip", "wave", "auto skip" }
 	)
-	if btn and clickGuiButton(btn) then
+	if btn and fireGuiSignalsOnly(btn) then
 		return true
 	end
 
@@ -428,71 +407,10 @@ local function triggerUpgradeAll()
 	return false
 end
 
-local function resolveClickableAncestor(obj)
-	local cur = obj
-	while cur and cur ~= game do
-		if cur:IsA("GuiButton") and isButtonActionable(cur) then
-			return cur
-		end
-		cur = cur.Parent
-	end
-	return nil
-end
-
-local function findStartButton()
-	local pg = player:FindFirstChild("PlayerGui")
-	if not pg then return nil end
-	local ownGui = pg:FindFirstChild("SkibiDefenseLoadout")
-	local testGui = pg:FindFirstChild("SkibiTestGui")
-
-	local startPhrases = {
-		"click to start", "clicktostart", "tap to start", "taptostart",
-		"start game", "start match", "play", "deploy", "start"
-	}
-	local blockedPhrases = {
-		"replay", "play again", "restart", "shop", "store", "settings",
-		"auto", "skip", "upgrade", "inventory", "codes", "mute"
-	}
-
-	for _, obj in ipairs(pg:GetDescendants()) do
-		if (not ownGui or not obj:IsDescendantOf(ownGui))
-			and (not testGui or not obj:IsDescendantOf(testGui)) then
-			local btn = resolveClickableAncestor(obj)
-			if btn then
-				local combined = string.lower(tostring(btn.Name) .. " " .. tostring(obj.Name) .. " " .. getButtonText(btn))
-				local blocked = false
-				for _, b in ipairs(blockedPhrases) do
-					if string.find(combined, b, 1, true) then
-						blocked = true
-						break
-					end
-				end
-				if not blocked then
-					for _, kw in ipairs(startPhrases) do
-						if string.find(combined, kw, 1, true) then
-							return btn
-						end
-					end
-				end
-			end
-		end
-	end
-
-	return nil
-end
-
-local function triggerClickToStart()
-	local btn = findStartButton()
-	if btn then
-		return clickGuiButton(btn)
-	end
-	return false
-end
-
 local function triggerReplay()
 	local btn = findExactGameButton({ "replay", "play again", "chơi lại" }, nil)
 	if btn then
-		return clickGuiButton(btn)
+		return fireGuiSignalsOnly(btn)
 	end
 	return false
 end
@@ -569,7 +487,7 @@ gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 330, 0, 340)
+mainFrame.Size = UDim2.new(0, 330, 0, 330)
 mainFrame.Position = UDim2.new(0, 10, 0.25, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 mainFrame.BorderSizePixel = 0
@@ -656,19 +574,9 @@ clearBtn.Font = Enum.Font.GothamBold
 clearBtn.Text = "Xóa tất cả"
 clearBtn.Parent = mainFrame
 
-local clickStartBtn = Instance.new("TextButton")
-clickStartBtn.Size = UDim2.new(0.5, -10, 0, 28)
-clickStartBtn.Position = UDim2.new(0, 8, 0, 68)
-clickStartBtn.BackgroundColor3 = Color3.fromRGB(46, 56, 74)
-clickStartBtn.TextColor3 = Color3.new(1, 1, 1)
-clickStartBtn.TextSize = 11
-clickStartBtn.Font = Enum.Font.GothamBold
-clickStartBtn.Text = "Start: TẮT"
-clickStartBtn.Parent = mainFrame
-
 local speedBtn = Instance.new("TextButton")
-speedBtn.Size = UDim2.new(0.5, -8, 0, 28)
-speedBtn.Position = UDim2.new(0.5, 2, 0, 68)
+speedBtn.Size = UDim2.new(0.45, -10, 0, 28)
+speedBtn.Position = UDim2.new(0, 8, 0, 68)
 speedBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 55)
 speedBtn.TextColor3 = Color3.new(1, 1, 1)
 speedBtn.TextSize = 11
@@ -677,8 +585,8 @@ speedBtn.Text = "Auto x2: TẮT"
 speedBtn.Parent = mainFrame
 
 local replayToggleBtn = Instance.new("TextButton")
-replayToggleBtn.Size = UDim2.new(0.64, -10, 0, 28)
-replayToggleBtn.Position = UDim2.new(0, 8, 0, 102)
+replayToggleBtn.Size = UDim2.new(0.55, -8, 0, 28)
+replayToggleBtn.Position = UDim2.new(0.45, 2, 0, 68)
 replayToggleBtn.BackgroundColor3 = Color3.fromRGB(46, 56, 74)
 replayToggleBtn.TextColor3 = Color3.new(1, 1, 1)
 replayToggleBtn.TextSize = 11
@@ -687,8 +595,8 @@ replayToggleBtn.Text = "Auto Replay: TẮT"
 replayToggleBtn.Parent = mainFrame
 
 local upAllNowBtn = Instance.new("TextButton")
-upAllNowBtn.Size = UDim2.new(0.36, -8, 0, 28)
-upAllNowBtn.Position = UDim2.new(0.64, 2, 0, 102)
+upAllNowBtn.Size = UDim2.new(1, -16, 0, 28)
+upAllNowBtn.Position = UDim2.new(0, 8, 0, 102)
 upAllNowBtn.BackgroundColor3 = Color3.fromRGB(205, 160, 25)
 upAllNowBtn.TextColor3 = Color3.fromRGB(20, 20, 20)
 upAllNowBtn.TextSize = 11
@@ -779,7 +687,7 @@ local function runGroupSmart(group, btnTextTarget)
 				btnTextTarget.Text = string.format("Đặt %s (%d/%d)", group.unitName, i, total)
 			end
 			sendPresetRemote(entry)
-			task.wait(0.32)
+			task.wait(0.6)
 			if isSpotOccupied(entry.x, entry.z) then
 				occupiedCount += 1
 			end
@@ -912,9 +820,6 @@ local function resetForNewMatch()
 end
 
 local function syncLoadedUI()
-	clickStartBtn.Text = autoClickStart and "Start: BẬT" or "Start: TẮT"
-	clickStartBtn.BackgroundColor3 = autoClickStart and Color3.fromRGB(45, 150, 130) or Color3.fromRGB(46, 56, 74)
-
 	speedBtn.Text = autoSpeed2x and "Auto x2: BẬT" or "Auto x2: TẮT"
 	speedBtn.BackgroundColor3 = autoSpeed2x and Color3.fromRGB(215, 50, 60) or Color3.fromRGB(160, 45, 55)
 
@@ -963,18 +868,6 @@ speedBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
-clickStartBtn.MouseButton1Click:Connect(function()
-	autoClickStart = not autoClickStart
-	clickStartBtn.Text = autoClickStart and "Start: BẬT" or "Start: TẮT"
-	clickStartBtn.BackgroundColor3 = autoClickStart and Color3.fromRGB(45, 150, 130) or Color3.fromRGB(46, 56, 74)
-	saveAllData()
-	if autoClickStart then
-		if triggerClickToStart() then
-			resetForNewMatch()
-		end
-	end
-end)
-
 replayToggleBtn.MouseButton1Click:Connect(function()
 	autoReplay = not autoReplay
 	replayToggleBtn.Text = autoReplay and "Auto Replay: BẬT" or "Auto Replay: TẮT"
@@ -1015,18 +908,7 @@ end)
 
 task.spawn(function()
 	while true do
-		task.wait(1.5)
-		if autoClickStart then
-			if triggerClickToStart() then
-				resetForNewMatch()
-			end
-		end
-	end
-end)
-
-task.spawn(function()
-	while true do
-		task.wait(2.0)
+		task.wait(2.5)
 		if autoReplay then
 			if triggerReplay() then
 				task.wait(2.5)
@@ -1071,11 +953,11 @@ end)
 task.spawn(function()
 	local timers = {}
 	while true do
-		task.wait(0.25)
+		task.wait(1)
 		for unitName, cfg in pairs(autoGroupLoops) do
 			if cfg and cfg.enabled then
-				timers[unitName] = (timers[unitName] or 0) + 0.25
-				local targetSec = math.max(0.5, tonumber(cfg.interval) or 5)
+				timers[unitName] = (timers[unitName] or 0) + 1
+				local targetSec = math.max(1, tonumber(cfg.interval) or 5)
 				if timers[unitName] >= targetSec then
 					timers[unitName] = 0
 					for _, group in ipairs(getGroupedUnits()) do
