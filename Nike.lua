@@ -1,6 +1,5 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
-local VirtualUser = game:GetService("VirtualUser")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
@@ -26,13 +25,6 @@ local function isCallerFromScript()
 	return false
 end
 
-player.Idled:Connect(function()
-	pcall(function()
-		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.new())
-	end)
-end)
-
 local presets = {}
 local savedGroupCache = {}
 local isRecording = false
@@ -42,10 +34,11 @@ local isClosed = false
 local autoUpgradeAll = false
 local autoSpeed2x = false
 local autoReplay = false
-local upgradeInterval = 3
+local upgradeInterval = 4
 
 local needReapplySpeed = true
 local lastWaveNumber = nil
+local isRunningGroupBatch = false
 
 local autoGroupLoops = {}
 local capturedUpgradeRemote = nil
@@ -155,8 +148,8 @@ local function saveAllData()
 	for unitName, cfg in pairs(autoGroupLoops) do
 		if type(cfg) == "table" then
 			savedGroups[unitName] = {
-				enabled = cfg.enabled == true,
-				interval = tonumber(cfg.interval) or 5
+				enabled = false,
+				interval = tonumber(cfg.interval) or 6
 			}
 		end
 	end
@@ -165,9 +158,9 @@ local function saveAllData()
 		presets = presets,
 		groupSettings = savedGroups,
 		settings = {
-			autoSpeed2x = autoSpeed2x,
-			autoUpgradeAll = autoUpgradeAll,
-			autoReplay = autoReplay,
+			autoSpeed2x = false,
+			autoUpgradeAll = false,
+			autoReplay = false,
 			upgradeInterval = upgradeInterval
 		}
 	}
@@ -195,10 +188,7 @@ local function loadAllData()
 
 	if type(decoded.settings) == "table" then
 		local s = decoded.settings
-		if type(s.autoSpeed2x) == "boolean" then autoSpeed2x = s.autoSpeed2x end
-		if type(s.autoUpgradeAll) == "boolean" then autoUpgradeAll = s.autoUpgradeAll end
-		if type(s.autoReplay) == "boolean" then autoReplay = s.autoReplay end
-		if type(s.upgradeInterval) == "number" and s.upgradeInterval >= 0.5 then
+		if type(s.upgradeInterval) == "number" and s.upgradeInterval >= 1 then
 			upgradeInterval = s.upgradeInterval
 		end
 	end
@@ -305,25 +295,8 @@ local function fireGuiSignalsOnly(btn)
 	pcall(function()
 		if type(firesignal) == "function" then
 			firesignal(btn.MouseButton1Click)
-			firesignal(btn.MouseButton1Down)
 			firesignal(btn.Activated)
 			fired = true
-		end
-	end)
-	pcall(function()
-		if type(getconnections) == "function" then
-			for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do
-				conn:Fire()
-				fired = true
-			end
-			for _, conn in ipairs(getconnections(btn.MouseButton1Down)) do
-				conn:Fire()
-				fired = true
-			end
-			for _, conn in ipairs(getconnections(btn.Activated)) do
-				conn:Fire()
-				fired = true
-			end
 		end
 	end)
 	pcall(function()
@@ -426,12 +399,11 @@ local function getGroupedUnits()
 			indexByName[name] = #groups
 			if not autoGroupLoops[name] then
 				local cached = savedGroupCache[name]
-				local initEnabled = (type(cached) == "table" and cached.enabled == true) or false
-				local initInterval = (type(cached) == "table" and tonumber(cached.interval)) or 5
+				local initInterval = (type(cached) == "table" and tonumber(cached.interval)) or 6
 				autoGroupLoops[name] = {
-					enabled = initEnabled,
+					enabled = false,
 					interval = initInterval,
-					wasAutoEnabled = initEnabled
+					wasAutoEnabled = false
 				}
 			end
 		else
@@ -530,7 +502,7 @@ title.TextColor3 = Color3.fromRGB(160, 220, 255)
 title.TextSize = 12
 title.Font = Enum.Font.GothamBold
 title.TextXAlignment = Enum.TextXAlignment.Left
-title.Text = "Skibi Auto | Anti-AFK: ON"
+title.Text = "Skibi Loadout"
 title.Parent = mainFrame
 
 local collapseBtn = Instance.new("TextButton")
@@ -687,7 +659,7 @@ local function runGroupSmart(group, btnTextTarget)
 				btnTextTarget.Text = string.format("Đặt %s (%d/%d)", group.unitName, i, total)
 			end
 			sendPresetRemote(entry)
-			task.wait(0.6)
+			task.wait(1.0)
 			if isSpotOccupied(entry.x, entry.z) then
 				occupiedCount += 1
 			end
@@ -710,7 +682,7 @@ local function rebuildList()
 	end
 
 	local groups = getGroupedUnits()
-	title.Text = string.format("Skibi (%d nhóm | %d ô) | AFK: ON", #groups, #presets)
+	title.Text = string.format("Skibi (%d nhóm | %d ô)", #groups, #presets)
 
 	for _, group in ipairs(groups) do
 		local gName = group.unitName
@@ -742,7 +714,7 @@ local function rebuildList()
 		secBox.TextSize = 11
 		secBox.Font = Enum.Font.GothamBold
 		secBox.ClearTextOnFocus = false
-		secBox.Text = tostring(cfg.interval or 5)
+		secBox.Text = tostring(cfg.interval or 6)
 		secBox.Parent = row
 
 		local autoGroupBtn = Instance.new("TextButton")
@@ -774,18 +746,18 @@ local function rebuildList()
 
 		secBox.FocusLost:Connect(function()
 			local num = tonumber(secBox.Text)
-			if num and num >= 0.5 then
+			if num and num >= 1 then
 				cfg.interval = num
 				saveAllData()
 			else
-				secBox.Text = tostring(cfg.interval or 5)
+				secBox.Text = tostring(cfg.interval or 6)
 			end
 		end)
 
 		autoGroupBtn.MouseButton1Click:Connect(function()
 			secBox:ReleaseFocus()
 			local num = tonumber(secBox.Text)
-			if num and num >= 0.5 then
+			if num and num >= 1 then
 				cfg.interval = num
 			end
 			cfg.enabled = not cfg.enabled
@@ -829,16 +801,6 @@ local function syncLoadedUI()
 	autoUpSecBox.Text = tostring(upgradeInterval)
 	autoUpToggleBtn.Text = autoUpgradeAll and ("Auto Nâng Cấp Tất Cả: BẬT (" .. upgradeInterval .. "s)") or "Auto Nâng Cấp Tất Cả: TẮT"
 	autoUpToggleBtn.BackgroundColor3 = autoUpgradeAll and Color3.fromRGB(45, 155, 95) or Color3.fromRGB(165, 125, 20)
-
-	if autoSpeed2x then
-		needReapplySpeed = true
-		task.spawn(function()
-			task.wait(1)
-			if pressSpeedButton() then
-				needReapplySpeed = false
-			end
-		end)
-	end
 end
 
 recBtn.MouseButton1Click:Connect(function()
@@ -873,11 +835,6 @@ replayToggleBtn.MouseButton1Click:Connect(function()
 	replayToggleBtn.Text = autoReplay and "Auto Replay: BẬT" or "Auto Replay: TẮT"
 	replayToggleBtn.BackgroundColor3 = autoReplay and Color3.fromRGB(42, 125, 195) or Color3.fromRGB(46, 56, 74)
 	saveAllData()
-	if autoReplay then
-		if triggerReplay() then
-			resetForNewMatch()
-		end
-	end
 end)
 
 upAllNowBtn.MouseButton1Click:Connect(function()
@@ -886,7 +843,7 @@ end)
 
 autoUpSecBox.FocusLost:Connect(function()
 	local num = tonumber(autoUpSecBox.Text)
-	if num and num >= 0.5 then
+	if num and num >= 1 then
 		upgradeInterval = num
 		saveAllData()
 	else
@@ -897,7 +854,7 @@ end)
 autoUpToggleBtn.MouseButton1Click:Connect(function()
 	autoUpSecBox:ReleaseFocus()
 	local num = tonumber(autoUpSecBox.Text)
-	if num and num >= 0.5 then
+	if num and num >= 1 then
 		upgradeInterval = num
 	end
 	autoUpgradeAll = not autoUpgradeAll
@@ -908,10 +865,10 @@ end)
 
 task.spawn(function()
 	while true do
-		task.wait(2.5)
+		task.wait(4.0)
 		if autoReplay then
 			if triggerReplay() then
-				task.wait(2.5)
+				task.wait(3.0)
 				resetForNewMatch()
 			end
 		end
@@ -920,7 +877,7 @@ end)
 
 task.spawn(function()
 	while true do
-		task.wait(2.5)
+		task.wait(3.5)
 		if autoSpeed2x then
 			local curWave = getWaveNumber()
 			if curWave then
@@ -942,7 +899,7 @@ end)
 
 task.spawn(function()
 	while true do
-		local waitSec = math.max(0.5, tonumber(upgradeInterval) or 3)
+		local waitSec = math.max(1.5, tonumber(upgradeInterval) or 4)
 		task.wait(waitSec)
 		if autoUpgradeAll then
 			triggerUpgradeAll()
@@ -954,29 +911,43 @@ task.spawn(function()
 	local timers = {}
 	while true do
 		task.wait(1)
-		for unitName, cfg in pairs(autoGroupLoops) do
-			if cfg and cfg.enabled then
-				timers[unitName] = (timers[unitName] or 0) + 1
-				local targetSec = math.max(1, tonumber(cfg.interval) or 5)
-				if timers[unitName] >= targetSec then
-					timers[unitName] = 0
-					for _, group in ipairs(getGroupedUnits()) do
-						if group.unitName == unitName then
-							local isFull = runGroupSmart(group, nil)
-							if isFull then
-								cfg.enabled = false
-								local btn = groupAutoButtons[unitName]
-								if btn then
-									btn.Text = "Đủ (" .. #group.items .. ")"
-									btn.BackgroundColor3 = Color3.fromRGB(40, 120, 160)
-								end
-							end
-							break
-						end
+		if not isRunningGroupBatch then
+			local queuedUnitName = nil
+			for unitName, cfg in pairs(autoGroupLoops) do
+				if cfg and cfg.enabled then
+					timers[unitName] = (timers[unitName] or 0) + 1
+					local targetSec = math.max(3, tonumber(cfg.interval) or 6)
+					if timers[unitName] >= targetSec and not queuedUnitName then
+						timers[unitName] = 0
+						queuedUnitName = unitName
 					end
+				else
+					timers[unitName] = 0
 				end
-			else
-				timers[unitName] = 0
+			end
+
+			if queuedUnitName then
+				isRunningGroupBatch = true
+				task.spawn(function()
+					pcall(function()
+						task.wait(math.random(2, 6) * 0.1)
+						for _, group in ipairs(getGroupedUnits()) do
+							if group.unitName == queuedUnitName then
+								local isFull = runGroupSmart(group, nil)
+								if isFull then
+									autoGroupLoops[queuedUnitName].enabled = false
+									local btn = groupAutoButtons[queuedUnitName]
+									if btn then
+										btn.Text = "Đủ (" .. #group.items .. ")"
+										btn.BackgroundColor3 = Color3.fromRGB(40, 120, 160)
+									end
+								end
+								break
+							end
+						end
+					end)
+					isRunningGroupBatch = false
+				end)
 			end
 		end
 	end
