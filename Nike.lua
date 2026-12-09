@@ -41,6 +41,7 @@ local lastWaveNumber = nil
 local isRunningGroupBatch = false
 
 local autoGroupLoops = {}
+local autoQueue = {}
 local capturedUpgradeRemote = nil
 local capturedUpgradeArgs = nil
 
@@ -142,13 +143,30 @@ local function isDuplicatePreset(unitName, x, z)
 	return false
 end
 
+local function enqueueGroup(unitName)
+	for i = #autoQueue, 1, -1 do
+		if autoQueue[i] == unitName then
+			table.remove(autoQueue, i)
+		end
+	end
+	table.insert(autoQueue, unitName)
+end
+
+local function dequeueGroup(unitName)
+	for i = #autoQueue, 1, -1 do
+		if autoQueue[i] == unitName then
+			table.remove(autoQueue, i)
+		end
+	end
+end
+
 local function saveAllData()
 	if type(writefile) ~= "function" then return end
 	local savedGroups = {}
 	for unitName, cfg in pairs(autoGroupLoops) do
 		if type(cfg) == "table" then
 			savedGroups[unitName] = {
-				enabled = false,
+				enabled = cfg.enabled == true,
 				interval = tonumber(cfg.interval) or 6
 			}
 		end
@@ -157,11 +175,12 @@ local function saveAllData()
 	local payload = {
 		presets = presets,
 		groupSettings = savedGroups,
+		queueOrder = autoQueue,
 		settings = {
-			autoSpeed2x = false,
-			autoUpgradeAll = false,
-			autoReplay = false,
-			upgradeInterval = upgradeInterval
+			autoSpeed2x = autoSpeed2x == true,
+			autoUpgradeAll = autoUpgradeAll == true,
+			autoReplay = autoReplay == true,
+			upgradeInterval = tonumber(upgradeInterval) or 4
 		}
 	}
 	pcall(writefile, SAVE_FILE, HttpService:JSONEncode(payload))
@@ -186,8 +205,15 @@ local function loadAllData()
 		savedGroupCache = decoded.groupSettings
 	end
 
+	if type(decoded.queueOrder) == "table" then
+		autoQueue = decoded.queueOrder
+	end
+
 	if type(decoded.settings) == "table" then
 		local s = decoded.settings
+		if type(s.autoSpeed2x) == "boolean" then autoSpeed2x = s.autoSpeed2x end
+		if type(s.autoUpgradeAll) == "boolean" then autoUpgradeAll = s.autoUpgradeAll end
+		if type(s.autoReplay) == "boolean" then autoReplay = s.autoReplay end
 		if type(s.upgradeInterval) == "number" and s.upgradeInterval >= 1 then
 			upgradeInterval = s.upgradeInterval
 		end
@@ -399,12 +425,16 @@ local function getGroupedUnits()
 			indexByName[name] = #groups
 			if not autoGroupLoops[name] then
 				local cached = savedGroupCache[name]
+				local initEnabled = (type(cached) == "table" and cached.enabled == true) or false
 				local initInterval = (type(cached) == "table" and tonumber(cached.interval)) or 6
 				autoGroupLoops[name] = {
-					enabled = false,
+					enabled = initEnabled,
 					interval = initInterval,
-					wasAutoEnabled = false
+					wasAutoEnabled = initEnabled
 				}
+				if initEnabled then
+					enqueueGroup(name)
+				end
 			end
 		else
 			table.insert(groups[posIdx].items, entry)
@@ -423,6 +453,7 @@ local function removeGroupByName(unitName)
 	presets = kept
 	autoGroupLoops[unitName] = nil
 	savedGroupCache[unitName] = nil
+	dequeueGroup(unitName)
 	saveAllData()
 end
 
@@ -762,6 +793,11 @@ local function rebuildList()
 			end
 			cfg.enabled = not cfg.enabled
 			cfg.wasAutoEnabled = cfg.enabled
+			if cfg.enabled then
+				enqueueGroup(gName)
+			else
+				dequeueGroup(gName)
+			end
 			autoGroupBtn.Text = cfg.enabled and "Auto: ON" or "Auto: OFF"
 			autoGroupBtn.BackgroundColor3 = cfg.enabled and Color3.fromRGB(210, 130, 30) or Color3.fromRGB(65, 72, 90)
 			saveAllData()
@@ -781,6 +817,7 @@ local function resetForNewMatch()
 	for unitName, cfg in pairs(autoGroupLoops) do
 		if cfg and cfg.wasAutoEnabled then
 			cfg.enabled = true
+			enqueueGroup(unitName)
 			local btn = groupAutoButtons[unitName]
 			if btn then
 				btn.Text = "Auto: ON"
@@ -813,6 +850,7 @@ clearBtn.MouseButton1Click:Connect(function()
 	presets = {}
 	autoGroupLoops = {}
 	savedGroupCache = {}
+	autoQueue = {}
 	saveAllData()
 	rebuildList()
 end)
@@ -908,46 +946,49 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	local timers = {}
 	while true do
-		task.wait(1)
-		if not isRunningGroupBatch then
-			local queuedUnitName = nil
-			for unitName, cfg in pairs(autoGroupLoops) do
+		task.wait(0.5)
+		if not isRunningGroupBatch and #autoQueue > 0 then
+			local nextUnitName = nil
+			for i = 1, #autoQueue do
+				local candidate = autoQueue[i]
+				local cfg = autoGroupLoops[candidate]
 				if cfg and cfg.enabled then
-					timers[unitName] = (timers[unitName] or 0) + 1
-					local targetSec = math.max(3, tonumber(cfg.interval) or 6)
-					if timers[unitName] >= targetSec and not queuedUnitName then
-						timers[unitName] = 0
-						queuedUnitName = unitName
-					end
+					nextUnitName = candidate
+					table.remove(autoQueue, i)
+					break
 				else
-					timers[unitName] = 0
+					table.remove(autoQueue, i)
+					break
 				end
 			end
 
-			if queuedUnitName then
-				isRunningGroupBatch = true
-				task.spawn(function()
+			if nextUnitName then
+				local cfg = autoGroupLoops[nextUnitName]
+				if cfg and cfg.enabled then
+					isRunningGroupBatch = true
 					pcall(function()
-						task.wait(math.random(2, 6) * 0.1)
 						for _, group in ipairs(getGroupedUnits()) do
-							if group.unitName == queuedUnitName then
+							if group.unitName == nextUnitName then
 								local isFull = runGroupSmart(group, nil)
 								if isFull then
-									autoGroupLoops[queuedUnitName].enabled = false
-									local btn = groupAutoButtons[queuedUnitName]
+									cfg.enabled = false
+									local btn = groupAutoButtons[nextUnitName]
 									if btn then
 										btn.Text = "Đủ (" .. #group.items .. ")"
 										btn.BackgroundColor3 = Color3.fromRGB(40, 120, 160)
 									end
+								else
+									enqueueGroup(nextUnitName)
 								end
 								break
 							end
 						end
+						local waitSec = math.max(1, tonumber(cfg.interval) or 6)
+						task.wait(waitSec)
 					end)
 					isRunningGroupBatch = false
-				end)
+				end
 			end
 		end
 	end
