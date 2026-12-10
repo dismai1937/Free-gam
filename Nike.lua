@@ -7,12 +7,12 @@ local camera = workspace.CurrentCamera
 local SAVE_FILE = "fixed_angle_cam_" .. tostring(game.PlaceId) .. ".json"
 local MEM_KEY = "__FixedAngleCamSave_" .. tostring(game.PlaceId)
 
--- Mỗi phần tử: { name = "Góc 1", cf = CFrame (camera), charCf = CFrame (chỗ đứng nhân vật) }
-local savedAngles = {}
+local savedAngles = {} -- { { name = "Góc 1", cf = CFrame } }
 local currentIndex = 0
 local isLocked = false
 local lockedCFrame = nil
 local isMenuOff = false
+local savedStandPos = nil -- Vector3 chỗ đứng nhân vật đã ghi
 
 local function getCamera()
 	if workspace.CurrentCamera then
@@ -28,19 +28,20 @@ local function getCharacterRoot()
 	return char, hrp
 end
 
-local function getCurrentCharacterCFrame()
+local function getCurrentStandPos()
 	local _, hrp = getCharacterRoot()
 	if hrp then
-		return hrp.CFrame
+		return hrp.Position
 	end
 	return nil
 end
 
-local function teleportCharacterToCFrame(targetCFrame)
-	if not targetCFrame then return false end
+local function teleportCharacterToPos(pos)
+	if not pos then return false end
 	local char, hrp = getCharacterRoot()
 	if not char or not hrp then return false end
 
+	local targetCFrame = CFrame.new(pos.X, pos.Y + 3, pos.Z)
 	pcall(function()
 		if char.PrimaryPart then
 			char:PivotTo(targetCFrame)
@@ -59,9 +60,16 @@ local function formatCFrameCoords(cf)
 	local yawDeg = math.deg(yaw)
 	local pitchDeg = math.deg(pitch)
 	return string.format(
-		"Pos: %.1f, %.1f, %.1f | Góc: Y %.1f°, P %.1f°",
+		"Cam: %.1f, %.1f, %.1f | Y %.1f°, P %.1f°",
 		pos.X, pos.Y, pos.Z, yawDeg, pitchDeg
 	)
+end
+
+local function formatStandLabel(pos)
+	if not pos then
+		return "Chỗ đứng: Chưa ghi"
+	end
+	return string.format("Chỗ đứng: %.1f, %.1f, %.1f", pos.X, pos.Y, pos.Z)
 end
 
 local function serializeCFrame(cf)
@@ -72,6 +80,18 @@ end
 local function deserializeCFrame(comp)
 	if type(comp) == "table" and #comp == 12 then
 		return CFrame.new(unpack(comp))
+	end
+	return nil
+end
+
+local function serializeVector3(vec)
+	if not vec then return nil end
+	return { vec.X, vec.Y, vec.Z }
+end
+
+local function deserializeVector3(arr)
+	if type(arr) == "table" and #arr == 3 then
+		return Vector3.new(arr[1], arr[2], arr[3])
 	end
 	return nil
 end
@@ -103,6 +123,14 @@ local function buildCFrameFromInput(rawText)
 	return basePos * rot
 end
 
+local function buildPosFromInput(rawText)
+	local nums = parseNumbersFromInput(rawText)
+	if #nums < 3 then
+		return nil
+	end
+	return Vector3.new(nums[1], nums[2], nums[3])
+end
+
 local function applyCFrame(cf)
 	local cam = getCamera()
 	if not cam or not cf then return end
@@ -123,11 +151,9 @@ local function saveCameraData()
 	local serializedAngles = {}
 	for i, item in ipairs(savedAngles) do
 		if item and item.cf then
-			local standCF = item.charCf or item.cf
 			table.insert(serializedAngles, {
 				name = tostring(item.name or ("Góc " .. tostring(i))),
-				cf = serializeCFrame(item.cf),
-				charCf = serializeCFrame(standCF)
+				cf = serializeCFrame(item.cf)
 			})
 		end
 	end
@@ -137,7 +163,8 @@ local function saveCameraData()
 		currentIndex = currentIndex,
 		isLocked = isLocked,
 		lockedCFrame = lockedCFrame and serializeCFrame(lockedCFrame) or nil,
-		isMenuOff = isMenuOff
+		isMenuOff = isMenuOff,
+		savedStandPos = serializeVector3(savedStandPos)
 	}
 
 	if type(getgenv) == "function" then
@@ -182,16 +209,16 @@ local function loadCameraData()
 		isMenuOff = decoded.isMenuOff
 	end
 
+	savedStandPos = deserializeVector3(decoded.savedStandPos)
+
 	savedAngles = {}
 	if type(decoded.angles) == "table" then
 		for i, rawItem in ipairs(decoded.angles) do
 			local cf = deserializeCFrame(rawItem.cf)
 			if cf then
-				local standCF = deserializeCFrame(rawItem.charCf) or cf
 				table.insert(savedAngles, {
 					name = tostring(rawItem.name or ("Góc " .. tostring(i))),
-					cf = cf,
-					charCf = standCF
+					cf = cf
 				})
 			end
 		end
@@ -227,8 +254,8 @@ sg.ResetOnSpawn = false
 sg.Parent = pg
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 320, 0, 368)
-frame.Position = UDim2.new(0, 15, 0.18, 0)
+frame.Size = UDim2.new(0, 320, 0, 396)
+frame.Position = UDim2.new(0, 15, 0.16, 0)
 frame.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
 frame.BorderSizePixel = 0
 frame.Active = true
@@ -271,53 +298,85 @@ offBtn.Text = "⚡ TẮT"
 offBtn.Parent = frame
 
 local coordLabel = Instance.new("TextLabel")
-coordLabel.Size = UDim2.new(1, -16, 0, 32)
+coordLabel.Size = UDim2.new(1, -16, 0, 26)
 coordLabel.Position = UDim2.new(0, 8, 0, 30)
 coordLabel.BackgroundColor3 = Color3.fromRGB(30, 34, 44)
 coordLabel.TextColor3 = Color3.fromRGB(235, 245, 255)
 coordLabel.Font = Enum.Font.Code
 coordLabel.TextSize = 11
-coordLabel.TextWrapped = true
+coordLabel.TextTruncate = Enum.TextTruncate.AtEnd
 coordLabel.TextXAlignment = Enum.TextXAlignment.Left
-coordLabel.Text = "Pos: 0.0, 0.0, 0.0 | Góc: Y 0.0°, P 0.0°"
+coordLabel.Text = "Cam: 0.0, 0.0, 0.0 | Y 0.0°, P 0.0°"
 coordLabel.Parent = frame
+
+local standLabel = Instance.new("TextLabel")
+standLabel.Size = UDim2.new(1, -16, 0, 24)
+standLabel.Position = UDim2.new(0, 8, 0, 60)
+standLabel.BackgroundColor3 = Color3.fromRGB(28, 36, 46)
+standLabel.TextColor3 = Color3.fromRGB(155, 225, 190)
+standLabel.Font = Enum.Font.Code
+standLabel.TextSize = 11
+standLabel.TextTruncate = Enum.TextTruncate.AtEnd
+standLabel.TextXAlignment = Enum.TextXAlignment.Left
+standLabel.Text = formatStandLabel(savedStandPos)
+standLabel.Parent = frame
 
 local inputBox = Instance.new("TextBox")
 inputBox.Size = UDim2.new(1, -16, 0, 28)
-inputBox.Position = UDim2.new(0, 8, 0, 68)
+inputBox.Position = UDim2.new(0, 8, 0, 88)
 inputBox.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
 inputBox.TextColor3 = Color3.new(1, 1, 1)
 inputBox.PlaceholderColor3 = Color3.fromRGB(145, 155, 175)
 inputBox.Font = Enum.Font.Code
 inputBox.TextSize = 11
 inputBox.ClearTextOnFocus = false
-inputBox.PlaceholderText = "Nhập X, Y, Z[, Yaw, Pitch]  vd: 10, 25, -40, 30, -15"
-inputBox.Text = ""
+inputBox.PlaceholderText = "Tọa độ X, Y, Z[, Yaw, Pitch] hoặc chỗ đứng"
+inputBox.Text = savedStandPos and string.format("%.1f, %.1f, %.1f", savedStandPos.X, savedStandPos.Y, savedStandPos.Z) or ""
 inputBox.Parent = frame
+
+local recordStandBtn = Instance.new("TextButton")
+recordStandBtn.Size = UDim2.new(0.5, -10, 0, 28)
+recordStandBtn.Position = UDim2.new(0, 8, 0, 122)
+recordStandBtn.BackgroundColor3 = Color3.fromRGB(45, 135, 95)
+recordStandBtn.TextColor3 = Color3.new(1, 1, 1)
+recordStandBtn.Font = Enum.Font.GothamBold
+recordStandBtn.TextSize = 11
+recordStandBtn.Text = "Ghi Chỗ Đứng"
+recordStandBtn.Parent = frame
+
+local teleStandBtn = Instance.new("TextButton")
+teleStandBtn.Size = UDim2.new(0.5, -10, 0, 28)
+teleStandBtn.Position = UDim2.new(0.5, 2, 0, 122)
+teleStandBtn.BackgroundColor3 = Color3.fromRGB(125, 70, 185)
+teleStandBtn.TextColor3 = Color3.new(1, 1, 1)
+teleStandBtn.Font = Enum.Font.GothamBold
+teleStandBtn.TextSize = 11
+teleStandBtn.Text = "Tele"
+teleStandBtn.Parent = frame
 
 local applyInputBtn = Instance.new("TextButton")
 applyInputBtn.Size = UDim2.new(0.5, -10, 0, 28)
-applyInputBtn.Position = UDim2.new(0, 8, 0, 102)
+applyInputBtn.Position = UDim2.new(0, 8, 0, 156)
 applyInputBtn.BackgroundColor3 = Color3.fromRGB(70, 115, 185)
 applyInputBtn.TextColor3 = Color3.new(1, 1, 1)
 applyInputBtn.Font = Enum.Font.GothamBold
 applyInputBtn.TextSize = 11
-applyInputBtn.Text = "Áp Dụng Tọa Độ"
+applyInputBtn.Text = "Áp Dụng Góc"
 applyInputBtn.Parent = frame
 
 local saveInputBtn = Instance.new("TextButton")
 saveInputBtn.Size = UDim2.new(0.5, -10, 0, 28)
-saveInputBtn.Position = UDim2.new(0.5, 2, 0, 102)
-saveInputBtn.BackgroundColor3 = Color3.fromRGB(45, 135, 95)
+saveInputBtn.Position = UDim2.new(0.5, 2, 0, 156)
+saveInputBtn.BackgroundColor3 = Color3.fromRGB(52, 115, 135)
 saveInputBtn.TextColor3 = Color3.new(1, 1, 1)
 saveInputBtn.Font = Enum.Font.GothamBold
 saveInputBtn.TextSize = 11
-saveInputBtn.Text = "+ Lưu Tọa Độ Này"
+saveInputBtn.Text = "+ Lưu Góc Nhập"
 saveInputBtn.Parent = frame
 
 local lockBtn = Instance.new("TextButton")
 lockBtn.Size = UDim2.new(0.5, -10, 0, 28)
-lockBtn.Position = UDim2.new(0, 8, 0, 136)
+lockBtn.Position = UDim2.new(0, 8, 0, 190)
 lockBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 85)
 lockBtn.TextColor3 = Color3.new(1, 1, 1)
 lockBtn.Font = Enum.Font.GothamBold
@@ -327,37 +386,17 @@ lockBtn.Parent = frame
 
 local saveCurrentBtn = Instance.new("TextButton")
 saveCurrentBtn.Size = UDim2.new(0.5, -10, 0, 28)
-saveCurrentBtn.Position = UDim2.new(0.5, 2, 0, 136)
-saveCurrentBtn.BackgroundColor3 = Color3.fromRGB(52, 115, 135)
+saveCurrentBtn.Position = UDim2.new(0.5, 2, 0, 190)
+saveCurrentBtn.BackgroundColor3 = Color3.fromRGB(45, 110, 145)
 saveCurrentBtn.TextColor3 = Color3.new(1, 1, 1)
 saveCurrentBtn.Font = Enum.Font.GothamBold
 saveCurrentBtn.TextSize = 11
-saveCurrentBtn.Text = "+ Lưu Cam + Chỗ Đứng"
+saveCurrentBtn.Text = "+ Lưu Cam Này"
 saveCurrentBtn.Parent = frame
-
-local tpAngleBtn = Instance.new("TextButton")
-tpAngleBtn.Size = UDim2.new(0.5, -10, 0, 28)
-tpAngleBtn.Position = UDim2.new(0, 8, 0, 170)
-tpAngleBtn.BackgroundColor3 = Color3.fromRGB(130, 75, 185)
-tpAngleBtn.TextColor3 = Color3.new(1, 1, 1)
-tpAngleBtn.Font = Enum.Font.GothamBold
-tpAngleBtn.TextSize = 11
-tpAngleBtn.Text = "Tele Chỗ Đứng Góc"
-tpAngleBtn.Parent = frame
-
-local tpCamBtn = Instance.new("TextButton")
-tpCamBtn.Size = UDim2.new(0.5, -10, 0, 28)
-tpCamBtn.Position = UDim2.new(0.5, 2, 0, 170)
-tpCamBtn.BackgroundColor3 = Color3.fromRGB(95, 65, 155)
-tpCamBtn.TextColor3 = Color3.new(1, 1, 1)
-tpCamBtn.Font = Enum.Font.GothamBold
-tpCamBtn.TextSize = 11
-tpCamBtn.Text = "Tele Tới Cam"
-tpCamBtn.Parent = frame
 
 local prevBtn = Instance.new("TextButton")
 prevBtn.Size = UDim2.new(0.33, -8, 0, 26)
-prevBtn.Position = UDim2.new(0, 8, 0, 204)
+prevBtn.Position = UDim2.new(0, 8, 0, 224)
 prevBtn.BackgroundColor3 = Color3.fromRGB(45, 85, 145)
 prevBtn.TextColor3 = Color3.new(1, 1, 1)
 prevBtn.Font = Enum.Font.GothamBold
@@ -367,7 +406,7 @@ prevBtn.Parent = frame
 
 local nextBtn = Instance.new("TextButton")
 nextBtn.Size = UDim2.new(0.34, -6, 0, 26)
-nextBtn.Position = UDim2.new(0.33, 2, 0, 204)
+nextBtn.Position = UDim2.new(0.33, 2, 0, 224)
 nextBtn.BackgroundColor3 = Color3.fromRGB(45, 85, 145)
 nextBtn.TextColor3 = Color3.new(1, 1, 1)
 nextBtn.Font = Enum.Font.GothamBold
@@ -377,7 +416,7 @@ nextBtn.Parent = frame
 
 local clearAllBtn = Instance.new("TextButton")
 clearAllBtn.Size = UDim2.new(0.33, -8, 0, 26)
-clearAllBtn.Position = UDim2.new(0.67, 2, 0, 204)
+clearAllBtn.Position = UDim2.new(0.67, 2, 0, 224)
 clearAllBtn.BackgroundColor3 = Color3.fromRGB(165, 50, 55)
 clearAllBtn.TextColor3 = Color3.new(1, 1, 1)
 clearAllBtn.Font = Enum.Font.GothamBold
@@ -386,8 +425,8 @@ clearAllBtn.Text = "Xóa Hết"
 clearAllBtn.Parent = frame
 
 local scroll = Instance.new("ScrollingFrame")
-scroll.Size = UDim2.new(1, -16, 1, -244)
-scroll.Position = UDim2.new(0, 8, 0, 236)
+scroll.Size = UDim2.new(1, -16, 1, -264)
+scroll.Position = UDim2.new(0, 8, 0, 256)
 scroll.BackgroundColor3 = Color3.fromRGB(26, 29, 38)
 scroll.BorderSizePixel = 0
 scroll.ScrollBarThickness = 4
@@ -437,9 +476,6 @@ local function switchToAngle(idx)
 	if item and item.cf then
 		isLocked = true
 		applyCFrame(item.cf)
-		if item.charCf then
-			teleportCharacterToCFrame(item.charCf)
-		end
 		updateLockButtonUI()
 		saveCameraData()
 	end
@@ -460,7 +496,7 @@ local function rebuildAngleList()
 		row.Parent = scroll
 
 		local selectBtn = Instance.new("TextButton")
-		selectBtn.Size = UDim2.new(0.62, -2, 1, 0)
+		selectBtn.Size = UDim2.new(0.78, -2, 1, 0)
 		selectBtn.Position = UDim2.new(0, 0, 0, 0)
 		selectBtn.BackgroundTransparency = 1
 		selectBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -471,16 +507,6 @@ local function rebuildAngleList()
 		local p = item.cf.Position
 		selectBtn.Text = string.format(" %s (%.0f, %.0f, %.0f)", item.name, p.X, p.Y, p.Z)
 		selectBtn.Parent = row
-
-		local rowTpBtn = Instance.new("TextButton")
-		rowTpBtn.Size = UDim2.new(0.16, -2, 1, 0)
-		rowTpBtn.Position = UDim2.new(0.62, 2, 0, 0)
-		rowTpBtn.BackgroundColor3 = Color3.fromRGB(115, 70, 170)
-		rowTpBtn.TextColor3 = Color3.new(1, 1, 1)
-		rowTpBtn.Font = Enum.Font.GothamBold
-		rowTpBtn.TextSize = 10
-		rowTpBtn.Text = "TP"
-		rowTpBtn.Parent = row
 
 		local delBtn = Instance.new("TextButton")
 		delBtn.Size = UDim2.new(0.22, -2, 1, 0)
@@ -495,13 +521,6 @@ local function rebuildAngleList()
 		selectBtn.MouseButton1Click:Connect(function()
 			switchToAngle(i)
 			rebuildAngleList()
-		end)
-
-		rowTpBtn.MouseButton1Click:Connect(function()
-			local standCF = item.charCf or item.cf
-			if standCF then
-				teleportCharacterToCFrame(standCF)
-			end
 		end)
 
 		delBtn.MouseButton1Click:Connect(function()
@@ -529,6 +548,30 @@ local function rebuildAngleList()
 	title.Text = string.format("Camera Góc Cố Định (%d góc)", #savedAngles)
 end
 
+recordStandBtn.MouseButton1Click:Connect(function()
+	local pos = getCurrentStandPos()
+	if pos then
+		savedStandPos = pos
+		standLabel.Text = formatStandLabel(pos)
+		inputBox.Text = string.format("%.1f, %.1f, %.1f", pos.X, pos.Y, pos.Z)
+		saveCameraData()
+	else
+		standLabel.Text = "Chỗ đứng: Không tìm thấy nhân vật"
+	end
+end)
+
+teleStandBtn.MouseButton1Click:Connect(function()
+	local targetPos = buildPosFromInput(inputBox.Text) or savedStandPos
+	if targetPos then
+		savedStandPos = targetPos
+		standLabel.Text = formatStandLabel(targetPos)
+		teleportCharacterToPos(targetPos)
+		saveCameraData()
+	else
+		standLabel.Text = "Chỗ đứng: Hãy ghi chỗ đứng hoặc nhập X, Y, Z"
+	end
+end)
+
 applyInputBtn.MouseButton1Click:Connect(function()
 	local cf = buildCFrameFromInput(inputBox.Text)
 	if cf then
@@ -544,11 +587,9 @@ end)
 saveInputBtn.MouseButton1Click:Connect(function()
 	local cf = buildCFrameFromInput(inputBox.Text)
 	if cf then
-		local standCF = getCurrentCharacterCFrame() or cf
 		table.insert(savedAngles, {
 			name = "Góc " .. tostring(#savedAngles + 1),
-			cf = cf,
-			charCf = standCF
+			cf = cf
 		})
 		currentIndex = #savedAngles
 		isLocked = true
@@ -579,34 +620,13 @@ saveCurrentBtn.MouseButton1Click:Connect(function()
 	local cam = getCamera()
 	if not cam then return end
 	local cfToSave = (isLocked and lockedCFrame) or cam.CFrame
-	local standCF = getCurrentCharacterCFrame() or cfToSave
 	table.insert(savedAngles, {
 		name = "Góc " .. tostring(#savedAngles + 1),
-		cf = cfToSave,
-		charCf = standCF
+		cf = cfToSave
 	})
 	currentIndex = #savedAngles
 	saveCameraData()
 	rebuildAngleList()
-end)
-
-tpAngleBtn.MouseButton1Click:Connect(function()
-	local activeItem = (currentIndex > 0 and savedAngles[currentIndex]) or nil
-	local standCF = (activeItem and (activeItem.charCf or activeItem.cf))
-		or getCurrentCharacterCFrame()
-		or (isLocked and lockedCFrame)
-	if standCF then
-		teleportCharacterToCFrame(standCF)
-	else
-		coordLabel.Text = "Chưa có chỗ đứng góc để Tele"
-	end
-end)
-
-tpCamBtn.MouseButton1Click:Connect(function()
-	local cam = getCamera()
-	if cam then
-		teleportCharacterToCFrame(cam.CFrame)
-	end
 end)
 
 prevBtn.MouseButton1Click:Connect(function()
