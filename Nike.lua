@@ -731,7 +731,8 @@ local function runGroupSmart(group, btnTextTarget)
 				btnTextTarget.Text = string.format(" %s (%d/%d)", group.unitName, i, total)
 			end
 			sendPresetRemote(entry)
-			task.wait(1.0)
+			-- Nghỉ chậm hơn (1.7s - 2.6s) + lệch nhịp ngẫu nhiên để bớt đều tay
+			task.wait(1.7 + math.random() * 0.9)
 			if isSpotOccupied(entry.x, entry.z) then
 				occupiedCount += 1
 			end
